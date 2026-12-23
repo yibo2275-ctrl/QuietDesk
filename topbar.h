@@ -42,7 +42,7 @@ bool shellHooked = false;
 enum AlertApp { AppNone = 0, AppWeChat = 1, AppQQ = 2 };
 AlertApp alertApp = AppNone;
 HWND alertHwnd = nullptr;
-int alertCount = 0;
+ULONGLONG lastAlertTick = 0;
 WCHAR alertTitle[32]{};
 WCHAR alertDetail[48]{};
 
@@ -100,7 +100,7 @@ AlertApp detectChatApp(HWND w) {
 void clearAlert() {
     alertApp = AppNone;
     alertHwnd = nullptr;
-    alertCount = 0;
+    lastAlertTick = 0;
     alertTitle[0] = 0;
     alertDetail[0] = 0;
 }
@@ -729,14 +729,20 @@ void refreshMusic(bool allowToast) {
 
 void onChatAlert(AlertApp app, HWND src) {
     if (!window || app == AppNone) return;
-    if (alertApp == app) ++alertCount;
-    else { alertApp = app; alertCount = 1; }
+    ULONGLONG now = GetTickCount64();
+    // FlashWindowEx fires multiple HSHELL_FLASH events (typically 3-5) for a single message.
+    // Debounce repeated flashes from the same app so one message only triggers one clean alert.
+    if (alertApp == app && (now - lastAlertTick) < 12000) {
+        alertHwnd = src;
+        return;
+    }
+    alertApp = app;
     alertHwnd = src;
+    lastAlertTick = now;
     LPCWSTR name = (app == AppWeChat) ? L"微信" : L"QQ";
     lstrcpynW(alertTitle, name, 32);
-    if (alertCount > 1) wsprintfW(alertDetail, L"%s %d 条新消息", name, alertCount);
-    else wsprintfW(alertDetail, L"%s有新消息", name);
-    showToast(alertDetail, 3500);
+    wsprintfW(alertDetail, L"%s有新消息", name);
+    showToast(alertDetail, 3200);
 }
 
 void stepAnim() {
