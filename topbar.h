@@ -241,10 +241,38 @@ BOOL CALLBACK visitMusic(HWND w, LPARAM lp) {
     return TRUE;
 }
 
+// Scaled fonts for Dynamic Island (rebuilt cleanly whenever islandScalePct changes).
+HFONT fBody = nullptr, fHint = nullptr, fBold = nullptr;
+int fontScalePct = 0;
+
+float scaleFactor() { return float(islandScalePct) / 100.0f; }
+
+void freeFonts() {
+    if (fBody) { DeleteObject(fBody); fBody = nullptr; }
+    if (fHint) { DeleteObject(fHint); fHint = nullptr; }
+    if (fBold) { DeleteObject(fBold); fBold = nullptr; }
+    fontScalePct = 0;
+}
+
+void ensureFonts() {
+    if (fontScalePct == islandScalePct && fBody && fHint && fBold) return;
+    freeFonts();
+    auto mk = [&](int sz, int wt) {
+        int h = max(8, int(pxf(float(sz)) * scaleFactor() + 0.5f));
+        return CreateFontW(-h, 0, 0, 0, wt, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                           DEFAULT_PITCH, L"Microsoft YaHei UI");
+    };
+    fBody = mk(15, FW_NORMAL);
+    fHint = mk(13, FW_NORMAL);
+    fBold = mk(16, FW_BOLD);
+    fontScalePct = islandScalePct;
+}
+
 void fitText(HDC dc, HFONT face, LPCWSTR src, WCHAR* dst, int cap, float maxLogicalW) {
     if (!src || !*src || cap <= 1) { if (dst && cap > 0) dst[0] = 0; return; }
     SelectObject(dc, face);
-    int limit = max(1, int(pxf(maxLogicalW)));
+    int limit = max(1, int(pxf(maxLogicalW) * scaleFactor()));
     int len = lstrlenW(src);
     if (len >= cap) len = cap - 1;
     SIZE sz{};
@@ -320,6 +348,11 @@ FRect btnRect(int id) {
 }
 
 void draw(const Surface& s) {
+    ensureFonts();
+    HFONT iBody = fBody ? fBody : body;
+    HFONT iHint = fHint ? fHint : hintFont;
+    HFONT iBold = fBold ? fBold : bold;
+
     // Fully transparent background outside the floating Dynamic Island.
     int total = s.stride * s.rows;
     for (int i = 0; i < total; ++i) s.pixels[i] = 0x00000000u;
@@ -371,18 +404,18 @@ void draw(const Surface& s) {
         // Middle: toast > unread chat alert > NetEase/KuGou song > default "栖景".
         if (toastPos > 0.15f && toastText[0]) {
             WCHAR fitted[48]{};
-            fitText(s.scratchDC, body, toastText, fitted, 48, island.w() - 142.0f);
+            fitText(s.scratchDC, iBody, toastText, fitted, 48, island.w() - 142.0f);
             int ta = int(compactAlpha * clamp01(toastPos) * 248.0f);
-            s.text((island.l + island.r) * 0.5f - 6.0f, cy, fitted, body, {248, 248, 248, ta}, DT_CENTER);
+            s.text((island.l + island.r) * 0.5f - 6.0f, cy, fitted, iBody, {248, 248, 248, ta}, DT_CENTER);
         } else if (alertApp != AppNone && alertDetail[0]) {
             WCHAR fitted[48]{};
-            fitText(s.scratchDC, body, alertDetail, fitted, 48, island.w() - 134.0f);
-            s.text(island.l + 60.0f, cy, fitted, body, {250, 250, 250, int(compactAlpha * 245.0f)});
+            fitText(s.scratchDC, iBody, alertDetail, fitted, 48, island.w() - 134.0f);
+            s.text(island.l + 60.0f, cy, fitted, iBody, {250, 250, 250, int(compactAlpha * 245.0f)});
         } else if (musicApp != MusicNone && musicTrack[0]) {
             WCHAR shortTrack[48]{};
             float reservedRight = mediaPlaying ? 98.0f : 74.0f;
-            fitText(s.scratchDC, body, musicTrack, shortTrack, 48, island.w() - 60.0f - reservedRight);
-            s.text(island.l + 60.0f, cy, shortTrack, body, {244, 244, 244, int(compactAlpha * 238.0f)});
+            fitText(s.scratchDC, iBody, musicTrack, shortTrack, 48, island.w() - 60.0f - reservedRight);
+            s.text(island.l + 60.0f, cy, shortTrack, iBody, {244, 244, 244, int(compactAlpha * 238.0f)});
             if (mediaPlaying) {
                 float bx = island.r - 92.0f;
                 for (int i = 0; i < 4; ++i) {
@@ -394,7 +427,7 @@ void draw(const Surface& s) {
             }
         } else {
             s.text(island.l + 60.0f, cy, musicApp == MusicNetEase ? L"网易云" : musicApp == MusicKuGou ? L"酷狗" : L"栖景",
-                   body, {240, 240, 240, int(compactAlpha * 226.0f)});
+                   iBody, {240, 240, 240, int(compactAlpha * 226.0f)});
             if (mediaPlaying) {
                 float bx = island.r - 92.0f;
                 for (int i = 0; i < 4; ++i) {
@@ -407,7 +440,7 @@ void draw(const Surface& s) {
         }
 
         // Right: crisp bold clock.
-        s.text(island.r - 18.0f, cy, clockStr, bold, {255, 255, 255, int(compactAlpha * 252.0f)}, DT_RIGHT);
+        s.text(island.r - 18.0f, cy, clockStr, iBold, {255, 255, 255, int(compactAlpha * 252.0f)}, DT_RIGHT);
     }
 
     // 4. Expanded Interactive Island Content (fades & glides in smoothly).
@@ -418,7 +451,7 @@ void draw(const Surface& s) {
 
         // Top Header: Logo + Brand + Date + Battery + Big Clock.
         if (expAlpha > 0.35f) s.icon(l + 16.0f, t + 12.0f + slideY, 24.0f, logo);
-        s.text(l + 46.0f, t + 24.0f + slideY, L"栖景", body, {255, 255, 255, int(expAlpha * 250.0f)});
+        s.text(l + 46.0f, t + 24.0f + slideY, L"栖景", iBody, {255, 255, 255, int(expAlpha * 250.0f)});
 
         if (alertApp != AppNone && alertDetail[0]) {
             float ht = hoverT[BtnAlert], pt = pressT[BtnAlert];
@@ -434,11 +467,11 @@ void draw(const Surface& s) {
                             {255, 255, 255, int(expAlpha * 250.0f)}, {230, 230, 230, int(expAlpha * 240.0f)});
             WCHAR chip[48];
             wsprintfW(chip, L"%s · 查看", alertDetail);
-            s.text(ab.l + 23.0f, acy, chip, hintFont, {255, 255, 255, int(expAlpha * 246.0f)});
+            s.text(ab.l + 23.0f, acy, chip, iHint, {255, 255, 255, int(expAlpha * 246.0f)});
         } else {
             WCHAR dateStr[40];
             wsprintfW(dateStr, L"%u月%u日 · 周%c", now.wMonth, now.wDay, L"日一二三四五六"[now.wDayOfWeek]);
-            s.text(l + 86.0f, t + 24.0f + slideY, dateStr, hintFont, {220, 220, 220, int(expAlpha * 180.0f)});
+            s.text(l + 86.0f, t + 24.0f + slideY, dateStr, iHint, {220, 220, 220, int(expAlpha * 180.0f)});
         }
 
         // Optional laptop battery indicator (zero overhead Win32 call).
@@ -449,10 +482,10 @@ void draw(const Surface& s) {
             FRect bp{r - 118.0f, t + 14.0f + slideY, r - 72.0f, t + 34.0f + slideY};
             s.fillRoundRect(bp, 10.0f, {255, 255, 255, int(expAlpha * 20.0f)}, {255, 255, 255, int(expAlpha * 10.0f)});
             s.strokeRoundRect(bp, 10.0f, 1.0f, {255, 255, 255, int(expAlpha * 48.0f)}, {255, 255, 255, int(expAlpha * 16.0f)});
-            s.text((bp.l + bp.r) * 0.5f, (bp.t + bp.b) * 0.5f, bat, hintFont,
+            s.text((bp.l + bp.r) * 0.5f, (bp.t + bp.b) * 0.5f, bat, iHint,
                    {235, 240, 248, int(expAlpha * 210.0f)}, DT_CENTER);
         }
-        s.text(r - 18.0f, t + 24.0f + slideY, clockStr, bold, {255, 255, 255, int(expAlpha * 252.0f)}, DT_RIGHT);
+        s.text(r - 18.0f, t + 24.0f + slideY, clockStr, iBold, {255, 255, 255, int(expAlpha * 252.0f)}, DT_RIGHT);
 
         // Middle Frosted Glass Media Control Bar.
         FRect mediaBar{l + 16.0f, t + 44.0f + slideY, r - 16.0f, t + 88.0f + slideY};
@@ -479,17 +512,17 @@ void draw(const Surface& s) {
         }
         if (musicApp != MusicNone && musicTrack[0]) {
             WCHAR shortTrack[48]{};
-            fitText(s.scratchDC, hintFont, musicTrack, shortTrack, 48, 98.0f);
-            s.text(mediaBar.l + 40.0f, my - 7.5f, shortTrack, hintFont,
+            fitText(s.scratchDC, iHint, musicTrack, shortTrack, 48, 98.0f);
+            s.text(mediaBar.l + 40.0f, my - 7.5f, shortTrack, iHint,
                    {252, 252, 252, int(expAlpha * lerpi(230, 255, mht))});
             s.text(mediaBar.l + 40.0f, my + 8.5f, musicApp == MusicNetEase ? L"网易云音乐" : L"酷狗音乐",
-                   hintFont, {205, 205, 205, int(expAlpha * 150.0f)});
+                   iHint, {205, 205, 205, int(expAlpha * 150.0f)});
         } else {
             LPCWSTR fallback = musicApp == MusicNetEase ? L"网易云音乐"
                              : musicApp == MusicKuGou   ? L"酷狗音乐"
                              : mediaPlaying             ? L"媒体播放"
                                                         : L"媒体控制";
-            s.text(mediaBar.l + 42.0f, my, fallback, hintFont, {236, 236, 236, int(expAlpha * 208.0f)});
+            s.text(mediaBar.l + 42.0f, my, fallback, iHint, {236, 236, 236, int(expAlpha * 208.0f)});
         }
 
         // Media & Volume circular glass buttons.
@@ -526,10 +559,10 @@ void draw(const Surface& s) {
                     s.fillRoundRect({cx + 1.8f, cy - 5.8f, cx + 5.2f, cy + 5.8f}, 1.5f, tc, tc);
                 } else {
                     // Optically centered Play glyph (+1px right).
-                    s.text(cx + 1.0f, cy, L"▶", hintFont, tc, DT_CENTER);
+                    s.text(cx + 1.0f, cy, L"▶", iHint, tc, DT_CENTER);
                 }
             } else {
-                s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, glyph, hintFont, tc, DT_CENTER);
+                s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, glyph, iHint, tc, DT_CENTER);
             }
         };
 
@@ -566,7 +599,7 @@ void draw(const Surface& s) {
             }
             RGBA tc = primary ? RGBA{14, 16, 20, int(expAlpha * 245.0f)}
                               : RGBA{255, 255, 255, int(expAlpha * lerpi(228, 255, ht))};
-            s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, labelText, hintFont, tc, DT_CENTER);
+            s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, labelText, iHint, tc, DT_CENTER);
         };
 
         drawPillBtn(BtnRestore, desktop::taskbar ? L"恢复任务栏" : L"隐藏任务栏", true);
@@ -583,7 +616,9 @@ void draw(const Surface& s) {
 
 void render() {
     if (!window) return;
-    int w = px(canvasW), h = px(canvasH);
+    float sf = scaleFactor();
+    int w = max(1, int(pxf(float(canvasW)) * sf + 0.5f));
+    int h = max(1, int(pxf(float(canvasH)) * sf + 0.5f));
     if (w <= 0 || h <= 0) return;
     HDC screen = GetDC(nullptr);
     if (!screen) return;
@@ -603,7 +638,7 @@ void render() {
         HGDIOBJ oldB = SelectObject(dc, bmp);
         HGDIOBJ oldS = SelectObject(sdc, sbmp);
         SetBkMode(sdc, TRANSPARENT);
-        draw({dc, static_cast<DWORD*>(data), sdc, static_cast<DWORD*>(scratchData), w, h});
+        draw({dc, static_cast<DWORD*>(data), sdc, static_cast<DWORD*>(scratchData), w, h, sf});
         GdiFlush();
         RECT wr{};
         GetWindowRect(window, &wr);
@@ -779,6 +814,7 @@ void close() {
         SHAppBarMessage(ABM_REMOVE, &data);
     }
     DestroyWindow(old);
+    freeFonts();
     hot = down = 0;
     dragCandidate = dragging = false;
     clearAlert();
@@ -793,11 +829,13 @@ void close() {
 bool position() {
     int screenW = GetSystemMetrics(SM_CXSCREEN);
     int screenH = GetSystemMetrics(SM_CYSCREEN);
-    int w = px(canvasW), h = px(canvasH);
+    float sf = scaleFactor();
+    int w = max(1, int(pxf(float(canvasW)) * sf + 0.5f));
+    int h = max(1, int(pxf(float(canvasH)) * sf + 0.5f));
     int x = customPos ? posX : (screenW - w) / 2;
     int y = customPos ? posY : 0;
-    int minX = -px(90), maxX = screenW - w + px(90);
-    int minY = 0, maxY = max(0, screenH - px(60));
+    int minX = -int(pxf(90.0f) * sf), maxX = screenW - w + int(pxf(90.0f) * sf);
+    int minY = 0, maxY = max(0, screenH - int(pxf(60.0f) * sf));
     if (x < minX) x = minX;
     if (x > maxX) x = maxX;
     if (y < minY) y = minY;
@@ -806,6 +844,29 @@ bool position() {
     length = canvasW;
     return SetWindowPos(window, fullscreen ? HWND_BOTTOM : HWND_TOPMOST, x, y, w, h,
                         SWP_NOACTIVATE | (arranging ? 0 : SWP_SHOWWINDOW)) != 0;
+}
+
+void adjustScale(int deltaPct) {
+    int next = islandScalePct + deltaPct;
+    if (next < 70) next = 70;
+    if (next > 140) next = 140;
+    if (next == islandScalePct) return;
+    if (customPos && window) {
+        RECT wr{};
+        GetWindowRect(window, &wr);
+        int oldCenter = (wr.left + wr.right) / 2;
+        int newW = max(1, int(pxf(float(canvasW)) * (float(next) / 100.0f) + 0.5f));
+        posX = oldCenter - newW / 2;
+    }
+    islandScalePct = next;
+    if (window) {
+        position();
+        WCHAR msg[32];
+        wsprintfW(msg, L"尺寸 %d%%", islandScalePct);
+        showToast(msg, 1200);
+        render();
+    }
+    if (desktop::panel) InvalidateRect(desktop::panel, nullptr, FALSE);
 }
 
 void update() {
@@ -848,8 +909,9 @@ void update() {
 }
 
 int target(LPARAM lp) {
-    float x = float(GET_X_LPARAM(lp)) * 96.0f / float(max(96, dpi));
-    float y = float(GET_Y_LPARAM(lp)) * 96.0f / float(max(96, dpi));
+    float inv = 96.0f / (float(max(96, dpi)) * scaleFactor());
+    float x = float(GET_X_LPARAM(lp)) * inv;
+    float y = float(GET_Y_LPARAM(lp)) * inv;
     if (expandPos > 0.55f) {
         for (int i = BtnPrev; i <= BtnMusic; ++i) {
             if (i == BtnAlert && alertApp == AppNone) continue;
@@ -862,8 +924,9 @@ int target(LPARAM lp) {
 }
 
 bool inIsland(POINT clientPt) {
-    float x = float(clientPt.x) * 96.0f / float(max(96, dpi));
-    float y = float(clientPt.y) * 96.0f / float(max(96, dpi));
+    float inv = 96.0f / (float(max(96, dpi)) * scaleFactor());
+    float x = float(clientPt.x) * inv;
+    float y = float(clientPt.y) * inv;
     FRect r = currentIslandRect();
     return x >= r.l && x <= r.r && y >= r.t && y <= r.b;
 }
@@ -1015,6 +1078,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (!pinnedOpen && !dragging) SetTimer(w, CollapseDelay, 220, nullptr);
         startAnim();
         return 0;
+    case WM_MOUSEWHEEL: {
+        short delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (delta != 0) adjustScale(delta > 0 ? 10 : -10);
+        return 0;
+    }
     case WM_LBUTTONDBLCLK: {
         if (target(lp) == BtnNone) {
             customPos = false;
@@ -1031,8 +1099,9 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             SetCapture(w);
             ripple.active = true;
             ripple.id = id;
-            ripple.x = float(GET_X_LPARAM(lp)) * 96.0f / float(max(96, dpi));
-            ripple.y = float(GET_Y_LPARAM(lp)) * 96.0f / float(max(96, dpi));
+            float inv = 96.0f / (float(max(96, dpi)) * scaleFactor());
+            ripple.x = float(GET_X_LPARAM(lp)) * inv;
+            ripple.y = float(GET_Y_LPARAM(lp)) * inv;
             ripple.t = 0.0f;
             startAnim();
         } else {

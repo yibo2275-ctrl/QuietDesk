@@ -56,6 +56,8 @@ void action(HWND w, int id) {
     case Bar: bar = !bar; break;
     case ShowBar: bar = false; break;
     case Top: useTop = !useTop; break;
+    case SizeDown: topbar::adjustScale(-10); return;
+    case SizeUp: topbar::adjustScale(10); return;
     case Icons: icons = !icons; break;
     case Clean: bar = icons = !(bar && icons); break;
     case Restore: bar = icons = false; break;

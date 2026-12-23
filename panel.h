@@ -2,7 +2,7 @@
 #include <math.h>
 #include <dwmapi.h>
 
-enum Action { Bar = 1, Icons, Clean, Panel, Top, Restore, Collapse, Quit, ShowBar };
+enum Action { Bar = 1, Icons, Clean, Panel, Top, Restore, Collapse, Quit, SizeDown, SizeUp, ShowBar };
 constexpr int width = 480, height = 452;
 const RECT areas[] = {
     {},
@@ -13,9 +13,12 @@ const RECT areas[] = {
     {22, 308, 458, 376}, // Top
     {344, 392, 458, 434},// Restore
     {392, 18, 424, 50},  // Collapse
-    {430, 18, 462, 50}   // Quit
+    {430, 18, 462, 50},  // Quit
+    {278, 329, 304, 355},// SizeDown (-)
+    {348, 329, 374, 355} // SizeUp (+)
 };
 int dpi, hover, pressed, focus;
+int islandScalePct = 100;
 bool keys[5], useTop = true, topFailed, retrying, panelGlass, contrast;
 HFONT body, hintFont, bold, title;
 HICON logo;
@@ -26,6 +29,11 @@ RECT scaled(RECT r) { return {px(r.left), px(r.top), px(r.right), px(r.bottom)};
 
 int hit(LPARAM pos) {
     POINT p{GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
+    // Check inner stepper buttons before the parent Top row.
+    for (int i : {SizeDown, SizeUp}) {
+        RECT r = scaled(areas[i]);
+        if (PtInRect(&r, p)) return i;
+    }
     for (int i = Bar; i <= Quit; ++i) {
         RECT r = scaled(areas[i]);
         if (PtInRect(&r, p)) return i;
@@ -147,6 +155,9 @@ struct Surface {
     HDC scratchDC;
     DWORD* scratch;
     int stride, rows;
+    float scale = 1.0f;
+
+    float spx(float v) const { return pxf(v) * scale; }
 
     void fillBackdrop(RGBA top, RGBA bottom, bool opaque) const {
         int h = max(1, rows - 1);
@@ -164,10 +175,10 @@ struct Surface {
     }
 
     void fillRoundRect(FRect logical, float radius, RGBA top, RGBA bottom) const {
-        float l = pxf(logical.l), t = pxf(logical.t), r = pxf(logical.r), b = pxf(logical.b);
+        float l = spx(logical.l), t = spx(logical.t), r = spx(logical.r), b = spx(logical.b);
         float w = r - l, h = b - t;
         if (w <= 0.0f || h <= 0.0f) return;
-        float rad = min(pxf(radius), min(w, h) * 0.5f);
+        float rad = min(spx(radius), min(w, h) * 0.5f);
         float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f;
         float hx = w * 0.5f, hy = h * 0.5f;
         int x0 = max(0, int(floorf(l - 1.0f)));
@@ -202,11 +213,11 @@ struct Surface {
     }
 
     void strokeRoundRect(FRect logical, float radius, float thickness, RGBA top, RGBA bottom) const {
-        float l = pxf(logical.l), t = pxf(logical.t), r = pxf(logical.r), b = pxf(logical.b);
+        float l = spx(logical.l), t = spx(logical.t), r = spx(logical.r), b = spx(logical.b);
         float w = r - l, h = b - t;
         if (w <= 0.0f || h <= 0.0f) return;
-        float rad = min(pxf(radius), min(w, h) * 0.5f);
-        float th = max(1.0f, pxf(thickness));
+        float rad = min(spx(radius), min(w, h) * 0.5f);
+        float th = max(1.0f, spx(thickness));
         float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f;
         float hx = w * 0.5f, hy = h * 0.5f;
         int x0 = max(0, int(floorf(l - 1.0f)));
@@ -239,10 +250,10 @@ struct Surface {
 
     void dropShadow(FRect logical, float radius, float dy, float spread, int alpha) const {
         if (alpha <= 0) return;
-        float l = pxf(logical.l), t = pxf(logical.t + dy), r = pxf(logical.r), b = pxf(logical.b + dy);
+        float l = spx(logical.l), t = spx(logical.t + dy), r = spx(logical.r), b = spx(logical.b + dy);
         float w = r - l, h = b - t;
-        float rad = min(pxf(radius), min(w, h) * 0.5f);
-        float sp = max(1.0f, pxf(spread));
+        float rad = min(spx(radius), min(w, h) * 0.5f);
+        float sp = max(1.0f, spx(spread));
         float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f;
         float hx = w * 0.5f, hy = h * 0.5f;
         int x0 = max(0, int(floorf(l - sp)));
@@ -266,21 +277,21 @@ struct Surface {
     // Smooth radial ambient light or click ripple, optionally clipped to a rounded rect.
     void radialGlow(float cxL, float cyL, float radL, RGBA col, const FRect* clip = nullptr, float clipRad = 0.0f) const {
         if (col.a <= 0 || radL <= 0.0f) return;
-        float cx = pxf(cxL), cy = pxf(cyL), rad = pxf(radL);
+        float cx = spx(cxL), cy = spx(cyL), rad = spx(radL);
         int x0 = max(0, int(floorf(cx - rad)));
         int y0 = max(0, int(floorf(cy - rad)));
         int x1 = min(stride, int(ceilf(cx + rad)));
         int y1 = min(rows, int(ceilf(cy + rad)));
         float cl = 0, ct = 0, cr = 0, cb = 0, ccx = 0, ccy = 0, chx = 0, chy = 0, crad = 0;
         if (clip) {
-            cl = pxf(clip->l); ct = pxf(clip->t); cr = pxf(clip->r); cb = pxf(clip->b);
+            cl = spx(clip->l); ct = spx(clip->t); cr = spx(clip->r); cb = spx(clip->b);
             x0 = max(x0, int(floorf(cl - 1.0f)));
             y0 = max(y0, int(floorf(ct - 1.0f)));
             x1 = min(x1, int(ceilf(cr + 1.0f)));
             y1 = min(y1, int(ceilf(cb + 1.0f)));
             ccx = (cl + cr) * 0.5f; ccy = (ct + cb) * 0.5f;
             chx = (cr - cl) * 0.5f; chy = (cb - ct) * 0.5f;
-            crad = min(pxf(clipRad), min(chx, chy));
+            crad = min(spx(clipRad), min(chx, chy));
         }
         float invR = 1.0f / max(1.0f, rad);
         float rSq = rad * rad;
@@ -317,10 +328,10 @@ struct Surface {
         int bw = min(stride, sz.cx + 8);
         int bh = min(rows, sz.cy + 6);
         int x0 = 0;
-        if (align == DT_LEFT) x0 = int(pxf(xL));
-        else if (align == DT_RIGHT) x0 = int(pxf(xL)) - sz.cx;
-        else if (align == DT_CENTER) x0 = int(pxf(xL)) - sz.cx / 2;
-        int y0 = int(pxf(yL)) - sz.cy / 2;
+        if (align == DT_LEFT) x0 = int(spx(xL));
+        else if (align == DT_RIGHT) x0 = int(spx(xL)) - sz.cx;
+        else if (align == DT_CENTER) x0 = int(spx(xL)) - sz.cx / 2;
+        int y0 = int(spx(yL)) - sz.cy / 2;
         int rx0 = max(0, x0 - 2), ry0 = max(0, y0 - 2);
         int rx1 = min(stride, x0 + bw), ry1 = min(rows, y0 + bh);
         if (rx0 >= rx1 || ry0 >= ry1) return;
@@ -329,7 +340,7 @@ struct Surface {
             for (int x = rx0; x < rx1; ++x) srow[x] = 0;
         }
         SetTextColor(scratchDC, RGB(255, 255, 255));
-        RECT rc{x0, y0, x0 + int(pxf(maxW)), y0 + bh};
+        RECT rc{x0, y0, x0 + int(spx(maxW)), y0 + bh};
         DrawTextW(scratchDC, str, len, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
         GdiFlush();
         for (int y = ry0; y < ry1; ++y) {
@@ -348,8 +359,8 @@ struct Surface {
     // Draw an HICON with exact recovered alpha (dual-pass black/white matting) onto premultiplied ARGB canvas.
     void icon(float xL, float yL, float sizeL, HICON ico) const {
         if (!ico || !scratchDC || !scratch) return;
-        int x0 = int(pxf(xL) + 0.5f), y0 = int(pxf(yL) + 0.5f);
-        int sz = max(1, int(pxf(sizeL) + 0.5f));
+        int x0 = int(spx(xL) + 0.5f), y0 = int(spx(yL) + 0.5f);
+        int sz = max(1, int(spx(sizeL) + 0.5f));
         int rx0 = max(0, x0), ry0 = max(0, y0);
         int rx1 = min(stride, x0 + sz), ry1 = min(rows, y0 + sz);
         if (rx0 >= rx1 || ry0 >= ry1) return;
@@ -399,8 +410,8 @@ struct Ripple {
 };
 
 struct PanelAnim {
-    float hoverT[10]{};
-    float pressT[10]{};
+    float hoverT[12]{};
+    float pressT[12]{};
     float toggleT[3]{}; // 0:Bar, 1:Icons, 2:Top
     float cleanT = 0.0f;
     float sheenT = 1.0f; // 0..1 entrance glass sheen
@@ -413,7 +424,7 @@ struct PanelAnim {
         toggleT[1] = desktop::icons ? 1.0f : 0.0f;
         toggleT[2] = useTop ? 1.0f : 0.0f;
         cleanT = (desktop::taskbar && desktop::icons) ? 1.0f : 0.0f;
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < 12; ++i) {
             hoverT[i] = (hover == i) ? 1.0f : 0.0f;
             pressT[i] = (pressed == i) ? 1.0f : 0.0f;
         }
@@ -466,7 +477,7 @@ struct PanelAnim {
             }
         };
 
-        for (int i = Bar; i <= Quit; ++i) {
+        for (int i = Bar; i <= SizeUp; ++i) {
             approach(hoverT[i], hover == i ? 1.0f : 0.0f, hover == i ? 18.0f : 12.0f);
             approach(pressT[i], pressed == i ? 1.0f : 0.0f, pressed == i ? 28.0f : 16.0f);
         }
@@ -653,13 +664,35 @@ void drawPanel(const Surface& s) {
             s.fillRoundRect({49.0f, lineY, 61.0f, lineY + 2.5f}, 1.2f, glyphCol, glyphCol);
         }
 
-        // Row label & shortcut hint.
+        // Row label & shortcut hint (or Dynamic Island size stepper on Top row).
         s.text(86.0f, y, id == Bar ? L"隐藏任务栏" : id == Icons ? L"隐藏桌面图标" : L"常驻灵动岛",
                body, {255, 255, 255, lerpi(232, 252, max(ht, tt))});
-        LPCWSTR hint = id == Top ? L"顶部胶囊" : !keys[id] ? L"快捷键冲突" :
-            id == Bar ? L"Ctrl + Alt + F8" : L"Ctrl + Alt + F9";
-        if (failed) hint = retrying ? L"等待中" : L"未完成";
-        s.text(374.0f, y, hint, hintFont, {224, 224, 224, lerpi(160, 212, ht)}, DT_RIGHT);
+        if (id == Top && !failed) {
+            // Sleek monochrome glass size stepper: [ - ] 100% [ + ]
+            FRect pill{276.0f, y - 14.0f, 376.0f, y + 14.0f};
+            s.fillRoundRect(pill, 14.0f, {255, 255, 255, 16}, {255, 255, 255, 8});
+            s.strokeRoundRect(pill, 14.0f, 1.0f, {255, 255, 255, 58}, {255, 255, 255, 18});
+            for (int sid : {SizeDown, SizeUp}) {
+                float sht = anim.hoverT[sid], spt = anim.pressT[sid];
+                bool disabled = (sid == SizeDown && islandScalePct <= 70) || (sid == SizeUp && islandScalePct >= 140);
+                FRect sb = toFRect(areas[sid]).scaledAroundCenter(1.0f - spt * 0.10f);
+                if (!disabled && (sht > 0.01f || spt > 0.01f)) {
+                    int sa = lerpi(0, 44, sht) + lerpi(0, 22, spt);
+                    s.fillRoundRect(sb, 12.0f, {255, 255, 255, sa}, {255, 255, 255, max(0, sa - 10)});
+                }
+                s.text((sb.l + sb.r) * 0.5f, (sb.t + sb.b) * 0.5f - 0.5f,
+                       sid == SizeDown ? L"−" : L"+", body,
+                       {255, 255, 255, disabled ? 75 : lerpi(210, 255, sht)}, DT_CENTER);
+            }
+            WCHAR pct[12];
+            wsprintfW(pct, L"%d%%", islandScalePct);
+            s.text(326.0f, y, pct, hintFont, {240, 240, 240, 225}, DT_CENTER);
+        } else {
+            LPCWSTR hint = id == Top ? L"顶部胶囊" : !keys[id] ? L"快捷键冲突" :
+                id == Bar ? L"Ctrl + Alt + F8" : L"Ctrl + Alt + F9";
+            if (failed) hint = retrying ? L"等待中" : L"未完成";
+            s.text(374.0f, y, hint, hintFont, {224, 224, 224, lerpi(160, 212, ht)}, DT_RIGHT);
+        }
 
         // Animated iOS/macOS Frosted Glass Toggle Switch.
         FRect track{390.0f, y - 13.0f, 438.0f, y + 13.0f};
