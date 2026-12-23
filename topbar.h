@@ -16,8 +16,8 @@ constexpr int canvasW = 440, canvasH = 176;
 constexpr float padTop = 10.0f;
 
 // Island geometry targets (logical px).
-constexpr float compactW = 224.0f, compactH = 36.0f, compactR = 18.0f;
-constexpr float toastW = 292.0f;
+constexpr float compactW = 286.0f, compactH = 48.0f, compactR = 24.0f;
+constexpr float toastW = 344.0f;
 constexpr float expandedW = 396.0f, expandedH = 140.0f, expandedR = 28.0f;
 
 // Interactive hit zones in expanded mode (1..10).
@@ -361,43 +361,53 @@ void draw(const Surface& s) {
         int a = int(compactAlpha * 255.0f + 0.5f);
         float cy = (island.t + island.b) * 0.5f;
 
-        // Left: mini logo + pure monochrome glowing status dot (brighter pulse on unread alert).
-        if (compactAlpha > 0.45f) s.icon(island.l + 10.0f, cy - 10.0f, 20.0f, logo);
+        // Left: logo + pure monochrome glowing status dot (brighter pulse on unread alert).
+        if (compactAlpha > 0.45f) s.icon(island.l + 14.0f, cy - 12.0f, 24.0f, logo);
         RGBA dotCol{255, 255, 255, a};
-        s.radialGlow(island.l + 40.0f, cy, alertApp ? 10.0f : 7.0f,
-                     {255, 255, 255, int(compactAlpha * (alertApp ? 145.0f : 90.0f))});
-        s.fillRoundRect({island.l + 37.0f, cy - 3.0f, island.l + 43.0f, cy + 3.0f}, 3.0f, dotCol, dotCol);
+        s.radialGlow(island.l + 48.0f, cy, alertApp ? 11.0f : 8.0f,
+                     {255, 255, 255, int(compactAlpha * (alertApp ? 150.0f : 95.0f))});
+        s.fillRoundRect({island.l + 45.0f, cy - 3.0f, island.l + 51.0f, cy + 3.0f}, 3.0f, dotCol, dotCol);
 
         // Middle: toast > unread chat alert > NetEase/KuGou song > default "栖景".
         if (toastPos > 0.15f && toastText[0]) {
             WCHAR fitted[48]{};
-            fitText(s.scratchDC, hintFont, toastText, fitted, 48, island.w() - 122.0f);
-            int ta = int(compactAlpha * clamp01(toastPos) * 245.0f);
-            s.text((island.l + island.r) * 0.5f - 6.0f, cy, fitted, hintFont, {245, 245, 245, ta}, DT_CENTER);
+            fitText(s.scratchDC, body, toastText, fitted, 48, island.w() - 142.0f);
+            int ta = int(compactAlpha * clamp01(toastPos) * 248.0f);
+            s.text((island.l + island.r) * 0.5f - 6.0f, cy, fitted, body, {248, 248, 248, ta}, DT_CENTER);
         } else if (alertApp != AppNone && alertDetail[0]) {
             WCHAR fitted[48]{};
-            fitText(s.scratchDC, hintFont, alertDetail, fitted, 48, island.w() - 114.0f);
-            s.text(island.l + 50.0f, cy, fitted, hintFont, {248, 248, 248, int(compactAlpha * 242.0f)});
+            fitText(s.scratchDC, body, alertDetail, fitted, 48, island.w() - 134.0f);
+            s.text(island.l + 60.0f, cy, fitted, body, {250, 250, 250, int(compactAlpha * 245.0f)});
         } else if (musicApp != MusicNone && musicTrack[0]) {
             WCHAR shortTrack[48]{};
-            fitText(s.scratchDC, hintFont, musicTrack, shortTrack, 48, island.w() - 114.0f);
-            s.text(island.l + 50.0f, cy, shortTrack, hintFont, {242, 242, 242, int(compactAlpha * 232.0f)});
-        } else {
-            s.text(island.l + 50.0f, cy, musicApp == MusicNetEase ? L"网易云" : musicApp == MusicKuGou ? L"酷狗" : L"栖景",
-                   hintFont, {236, 236, 236, int(compactAlpha * 218.0f)});
+            float reservedRight = mediaPlaying ? 98.0f : 74.0f;
+            fitText(s.scratchDC, body, musicTrack, shortTrack, 48, island.w() - 60.0f - reservedRight);
+            s.text(island.l + 60.0f, cy, shortTrack, body, {244, 244, 244, int(compactAlpha * 238.0f)});
             if (mediaPlaying) {
-                float bx = island.r - 86.0f;
+                float bx = island.r - 92.0f;
                 for (int i = 0; i < 4; ++i) {
-                    float h = 5.0f + 5.0f * (0.5f + 0.5f * sinf(wavePhase + float(i) * 1.4f));
-                    s.fillRoundRect({bx + i * 4.5f, cy - h * 0.5f, bx + i * 4.5f + 2.4f, cy + h * 0.5f},
-                                    1.2f, {255, 255, 255, int(compactAlpha * 220.0f)},
-                                    {215, 215, 215, int(compactAlpha * 180.0f)});
+                    float h = 5.0f + 7.0f * (0.5f + 0.5f * sinf(wavePhase + float(i) * 1.4f));
+                    s.fillRoundRect({bx + i * 4.6f, cy - h * 0.5f, bx + i * 4.6f + 2.6f, cy + h * 0.5f},
+                                    1.3f, {255, 255, 255, int(compactAlpha * 225.0f)},
+                                    {215, 215, 215, int(compactAlpha * 185.0f)});
+                }
+            }
+        } else {
+            s.text(island.l + 60.0f, cy, musicApp == MusicNetEase ? L"网易云" : musicApp == MusicKuGou ? L"酷狗" : L"栖景",
+                   body, {240, 240, 240, int(compactAlpha * 226.0f)});
+            if (mediaPlaying) {
+                float bx = island.r - 92.0f;
+                for (int i = 0; i < 4; ++i) {
+                    float h = 5.0f + 7.0f * (0.5f + 0.5f * sinf(wavePhase + float(i) * 1.4f));
+                    s.fillRoundRect({bx + i * 4.6f, cy - h * 0.5f, bx + i * 4.6f + 2.6f, cy + h * 0.5f},
+                                    1.3f, {255, 255, 255, int(compactAlpha * 225.0f)},
+                                    {215, 215, 215, int(compactAlpha * 185.0f)});
                 }
             }
         }
 
-        // Right: crisp clock.
-        s.text(island.r - 14.0f, cy, clockStr, body, {255, 255, 255, int(compactAlpha * 248.0f)}, DT_RIGHT);
+        // Right: crisp bold clock.
+        s.text(island.r - 18.0f, cy, clockStr, bold, {255, 255, 255, int(compactAlpha * 252.0f)}, DT_RIGHT);
     }
 
     // 4. Expanded Interactive Island Content (fades & glides in smoothly).
