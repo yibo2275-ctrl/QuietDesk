@@ -166,7 +166,15 @@ bool queryPlayerAudioActive(MusicApp targetApp) {
                                                                    reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
                                     DWORD spid = 0;
                                     if (SUCCEEDED(ctrl2->GetProcessId(&spid)) && detectMusicPid(spid) == targetApp) {
-                                        playing = true;
+                                        // Check actual live audio peak so paused players holding an active silent session report false.
+                                        IAudioMeterInformation* meter = nullptr;
+                                        float peak = 1.0f;
+                                        if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioMeterInformation),
+                                                                           reinterpret_cast<void**>(&meter))) && meter) {
+                                            meter->GetPeakValue(&peak);
+                                            meter->Release();
+                                        }
+                                        if (peak > 0.0005f) playing = true;
                                     }
                                     ctrl2->Release();
                                 }
@@ -933,9 +941,9 @@ bool inIsland(POINT clientPt) {
 
 void triggerBtn(int id) {
     switch (id) {
-    case BtnPrev:    sendMediaKey(VK_MEDIA_PREV_TRACK); SetTimer(window, MusicSyncTimer, 350, nullptr); break;
-    case BtnPlay:    mediaPlaying = !mediaPlaying; sendMediaKey(VK_MEDIA_PLAY_PAUSE); SetTimer(window, MusicSyncTimer, 420, nullptr); startAnim(); break;
-    case BtnNext:    sendMediaKey(VK_MEDIA_NEXT_TRACK); SetTimer(window, MusicSyncTimer, 350, nullptr); break;
+    case BtnPrev:    sendMediaKey(VK_MEDIA_PREV_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
+    case BtnPlay:    mediaPlaying = !mediaPlaying; sendMediaKey(VK_MEDIA_PLAY_PAUSE); SetTimer(window, MusicSyncTimer, 650, nullptr); startAnim(); break;
+    case BtnNext:    sendMediaKey(VK_MEDIA_NEXT_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
     case BtnVolDown: muted = false; sendMediaKey(VK_VOLUME_DOWN); break;
     case BtnMute:    muted = !muted; sendMediaKey(VK_VOLUME_MUTE); startAnim(); break;
     case BtnVolUp:   muted = false; sendMediaKey(VK_VOLUME_UP); break;

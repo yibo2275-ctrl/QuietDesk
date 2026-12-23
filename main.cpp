@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <initializer_list>
 #include "desktop.h"
 #include "panel.h"
