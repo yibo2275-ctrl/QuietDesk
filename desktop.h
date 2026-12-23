@@ -82,6 +82,31 @@ void CALLBACK shown(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG child, DWORD
         PostMessageW(panel, Refresh, 0, 0);
 }
 
+struct FitCtx {
+    HMONITOR mon;
+    RECT work;
+    HWND primary;
+};
+
+BOOL CALLBACK fitZoomed(HWND w, LPARAM lp) {
+    auto& ctx = *reinterpret_cast<FitCtx*>(lp);
+    if (!IsWindowVisible(w) || !IsZoomed(w) || w == ctx.primary || w == panel) return TRUE;
+    if (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != ctx.mon) return TRUE;
+    RECT wr{};
+    if (!GetWindowRect(w, &wr)) return TRUE;
+    // Preserve Win10/11 invisible maximized frame overhang (typically 7-8px on each edge).
+    int padX = max(0, min(16, ctx.work.left - wr.left));
+    int padY = max(0, min(16, ctx.work.top - wr.top));
+    int nx = ctx.work.left - padX;
+    int ny = ctx.work.top - padY;
+    int nw = (ctx.work.right - ctx.work.left) + padX * 2;
+    int nh = (ctx.work.bottom - ctx.work.top) + padY * 2;
+    if (wr.left != nx || wr.top != ny || (wr.right - wr.left) != nw || (wr.bottom - wr.top) != nh) {
+        SetWindowPos(w, nullptr, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+    return TRUE;
+}
+
 // Reclaim primary taskbar space into the desktop work area when we hide Shell_TrayWnd,
 // and restore it cleanly when showing the taskbar (or recovering after a crash).
 void syncWorkArea(HWND primary, bool expand) {
@@ -94,7 +119,6 @@ void syncWorkArea(HWND primary, bool expand) {
     if (!GetWindowRect(primary, &bar)) return;
 
     if (expand) {
-        if (workExpanded) return;
         RECT expanded = mi.rcWork;
         // Expand only the edge occupied by the taskbar so other docked bars remain untouched.
         int bw = bar.right - bar.left, bh = bar.bottom - bar.top;
@@ -110,10 +134,13 @@ void syncWorkArea(HWND primary, bool expand) {
                 expanded.left = mi.rcMonitor.left;
         }
         if (EqualRect(&expanded, &mi.rcWork)) return;
-        savedWork = mi.rcWork;
-        if (SystemParametersInfoW(SPI_SETWORKAREA, 0, &expanded, SPIF_SENDCHANGE)) {
+        if (!workExpanded) savedWork = mi.rcWork;
+        // Pass fWinIni = 0 so Shell_TrayWnd does not immediately reset the work area back.
+        if (SystemParametersInfoW(SPI_SETWORKAREA, 0, &expanded, 0)) {
             workExpanded = true;
             SetPropW(primary, workMark, reinterpret_cast<HANDLE>(1));
+            FitCtx ctx{mon, expanded, primary};
+            EnumWindows(fitZoomed, reinterpret_cast<LPARAM>(&ctx));
         }
     } else {
         bool marked = GetPropW(primary, workMark) != nullptr;
@@ -135,9 +162,11 @@ void syncWorkArea(HWND primary, bool expand) {
                     restoreRect.left = max(restoreRect.left, bar.right);
             }
         }
-        SystemParametersInfoW(SPI_SETWORKAREA, 0, &restoreRect, SPIF_SENDCHANGE);
+        SystemParametersInfoW(SPI_SETWORKAREA, 0, &restoreRect, 0);
         workExpanded = false;
         RemovePropW(primary, workMark);
+        FitCtx ctx{mon, restoreRect, primary};
+        EnumWindows(fitZoomed, reinterpret_cast<LPARAM>(&ctx));
     }
 }
 

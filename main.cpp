@@ -123,6 +123,10 @@ LRESULT CALLBACK windowProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         reconcile(w,true);
         return 0;
     case WM_SETTINGCHANGE:
+        if (wp == SPI_SETWORKAREA && desktop::ownBar) {
+            desktop::syncWorkArea(FindWindowW(L"Shell_TrayWnd", nullptr), true);
+            return 0;
+        }
         if (wp!=SPI_SETHIGHCONTRAST) break;
         [[fallthrough]];
     case WM_DWMCOMPOSITIONCHANGED:
