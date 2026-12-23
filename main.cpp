@@ -118,6 +118,7 @@ LRESULT CALLBACK windowProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
     case WM_DISPLAYCHANGE:
+        desktop::workExpanded = false;
         topbar::close();
         reconcile(w,true);
         return 0;

@@ -2,8 +2,11 @@
 
 namespace desktop {
 constexpr auto mark = L"Qijing.Hidden.9E4345FC";
+constexpr auto workMark = L"Qijing.WorkArea.9E4345FC";
 bool taskbar, icons;
 bool barOK, iconsOK, ownBar;
+bool workExpanded;
+RECT savedWork{};
 HWINEVENTHOOK watch;
 DWORD watchedProcess;
 HWND panel;
@@ -79,6 +82,65 @@ void CALLBACK shown(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG child, DWORD
         PostMessageW(panel, Refresh, 0, 0);
 }
 
+// Reclaim primary taskbar space into the desktop work area when we hide Shell_TrayWnd,
+// and restore it cleanly when showing the taskbar (or recovering after a crash).
+void syncWorkArea(HWND primary, bool expand) {
+    if (!primary || !isClass(primary, L"Shell_TrayWnd")) return;
+    HMONITOR mon = MonitorFromWindow(primary, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return;
+    RECT bar{};
+    if (!GetWindowRect(primary, &bar)) return;
+
+    if (expand) {
+        if (workExpanded) return;
+        RECT expanded = mi.rcWork;
+        // Expand only the edge occupied by the taskbar so other docked bars remain untouched.
+        int bw = bar.right - bar.left, bh = bar.bottom - bar.top;
+        if (bw >= bh) {
+            if (bar.top >= (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2)
+                expanded.bottom = mi.rcMonitor.bottom;
+            else
+                expanded.top = mi.rcMonitor.top;
+        } else {
+            if (bar.left >= (mi.rcMonitor.left + mi.rcMonitor.right) / 2)
+                expanded.right = mi.rcMonitor.right;
+            else
+                expanded.left = mi.rcMonitor.left;
+        }
+        if (EqualRect(&expanded, &mi.rcWork)) return;
+        savedWork = mi.rcWork;
+        if (SystemParametersInfoW(SPI_SETWORKAREA, 0, &expanded, SPIF_SENDCHANGE)) {
+            workExpanded = true;
+            SetPropW(primary, workMark, reinterpret_cast<HANDLE>(1));
+        }
+    } else {
+        bool marked = GetPropW(primary, workMark) != nullptr;
+        if (!workExpanded && !marked) return;
+        RECT restoreRect = savedWork;
+        if (!workExpanded) {
+            // Crash recovery: rebuild work area by subtracting taskbar edge from full monitor rect.
+            restoreRect = mi.rcWork;
+            int bw = bar.right - bar.left, bh = bar.bottom - bar.top;
+            if (bw >= bh) {
+                if (bar.top >= (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2)
+                    restoreRect.bottom = min(restoreRect.bottom, bar.top);
+                else
+                    restoreRect.top = max(restoreRect.top, bar.bottom);
+            } else {
+                if (bar.left >= (mi.rcMonitor.left + mi.rcMonitor.right) / 2)
+                    restoreRect.right = min(restoreRect.right, bar.left);
+                else
+                    restoreRect.left = max(restoreRect.left, bar.right);
+            }
+        }
+        SystemParametersInfoW(SPI_SETWORKAREA, 0, &restoreRect, SPIF_SENDCHANGE);
+        workExpanded = false;
+        RemovePropW(primary, workMark);
+    }
+}
+
 void apply() {
     DWORD pid = taskbar || icons ? process(GetShellWindow()) : 0;
     if (watch && watchedProcess != pid) {
@@ -95,6 +157,7 @@ void apply() {
     Bars bars{primary, taskbar, primary != nullptr || !taskbar};
     barOK = EnumWindows(visit, reinterpret_cast<LPARAM>(&bars)) && bars.ok;
     ownBar = taskbar && barOK && primary && GetPropW(primary, mark);
+    syncWorkArea(primary, ownBar);
     HWND list = iconList();
     iconsOK = list ? change(list, icons) : !icons;
 }
