@@ -480,7 +480,8 @@ struct CandList {
         extractAppName(path, name, 64);
         if (!name[0] || !lstrcmpiW(name, L"Qijing") || !lstrcmpiW(name, L"explorer") ||
             !lstrcmpiW(name, L"ApplicationFrameHost") || !lstrcmpiW(name, L"TextInputHost") ||
-            !lstrcmpiW(name, L"ShellExperienceHost") || !lstrcmpiW(name, L"SearchHost"))
+            !lstrcmpiW(name, L"ShellExperienceHost") || !lstrcmpiW(name, L"SearchHost") ||
+            !lstrcmpiW(name, L"NVIDIA Overlay"))
             return;
         if (contains(path, name)) return;
         lstrcpynW(items[count].path, path, MAX_PATH);
@@ -524,6 +525,8 @@ void scanDesktopShortcuts(int csidl, CandList& list, int maxTotal) {
     FindClose(fh);
 }
 
+HBITMAP iconToMenuBitmap(HICON ico);
+
 void addCustomApp() {
     if (appCount >= maxApps || pickingApp || !window) return;
     CandList list{};
@@ -533,16 +536,30 @@ void addCustomApp() {
     scanDesktopShortcuts(CSIDL_COMMON_DESKTOPDIRECTORY, list, 28);
 
     HMENU m = CreatePopupMenu();
+    HBITMAP menuBmps[28]{};
+    auto addMenuApp = [&](int i) {
+        UINT id = UINT(i + 1);
+        SHFILEINFOW sfi{};
+        if (SHGetFileInfoW(list.items[i].path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+            menuBmps[i] = iconToMenuBitmap(sfi.hIcon);
+            DestroyIcon(sfi.hIcon);
+        }
+        MENUITEMINFOW mii{};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID | MIIM_STRING | (menuBmps[i] ? MIIM_BITMAP : 0);
+        mii.wID = id;
+        mii.dwTypeData = list.items[i].name;
+        mii.hbmpItem = menuBmps[i];
+        InsertMenuItemW(m, GetMenuItemCount(m), TRUE, &mii);
+    };
     if (runningCount > 0) {
         AppendMenuW(m, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"— 正在运行 —");
-        for (int i = 0; i < runningCount; ++i)
-            AppendMenuW(m, MF_STRING, UINT_PTR(i + 1), list.items[i].name);
+        for (int i = 0; i < runningCount; ++i) addMenuApp(i);
     }
     if (list.count > runningCount) {
         if (runningCount > 0) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"— 桌面快捷方式 —");
-        for (int i = runningCount; i < list.count; ++i)
-            AppendMenuW(m, MF_STRING, UINT_PTR(i + 1), list.items[i].name);
+        for (int i = runningCount; i < list.count; ++i) addMenuApp(i);
     }
     if (list.count > 0) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 999, L"浏览其他文件…");
@@ -553,6 +570,7 @@ void addCustomApp() {
     SetForegroundWindow(window);
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, window, nullptr);
     DestroyMenu(m);
+    for (int i = 0; i < 28; ++i) if (menuBmps[i]) DeleteObject(menuBmps[i]);
     pickingApp = false;
     if (cmd == 999) {
         addCustomAppDialog();
@@ -561,8 +579,125 @@ void addCustomApp() {
     }
 }
 
+void resolveShortcutTarget(LPCWSTR path, WCHAR* out, int cap) {
+    lstrcpynW(out, path, cap);
+    int len = lstrlenW(path);
+    if (len < 4 || lstrcmpiW(path + len - 4, L".lnk") != 0) return;
+    IShellLinkW* psl = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_IShellLinkW, reinterpret_cast<void**>(&psl))) && psl) {
+        IPersistFile* ppf = nullptr;
+        if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf))) && ppf) {
+            if (SUCCEEDED(ppf->Load(path, STGM_READ))) {
+                WCHAR target[MAX_PATH]{};
+                if (SUCCEEDED(psl->GetPath(target, MAX_PATH, nullptr, 0)) && target[0]) {
+                    lstrcpynW(out, target, cap);
+                }
+            }
+            ppf->Release();
+        }
+        psl->Release();
+    }
+}
+
+HBITMAP iconToMenuBitmap(HICON ico) {
+    if (!ico) return nullptr;
+    int sz = GetSystemMetrics(SM_CXSMICON);
+    if (sz < 16) sz = 16;
+    if (sz > 32) sz = 32;
+    HDC screen = GetDC(nullptr);
+    if (!screen) return nullptr;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = sz;
+    bi.bmiHeader.biHeight = -sz;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp && bits) {
+        HDC dc = CreateCompatibleDC(screen);
+        HGDIOBJ old = SelectObject(dc, bmp);
+        auto* pxBuf = static_cast<DWORD*>(bits);
+        for (int i = 0; i < sz * sz; ++i) pxBuf[i] = 0;
+        DrawIconEx(dc, 0, 0, ico, sz, sz, 0, nullptr, DI_NORMAL);
+        GdiFlush();
+        // Ensure legacy non-alpha icons stay visible while preserving native 32-bit ARGB icons.
+        bool hasAlpha = false;
+        for (int i = 0; i < sz * sz; ++i) if (pxBuf[i] & 0xFF000000u) { hasAlpha = true; break; }
+        if (!hasAlpha) {
+            for (int i = 0; i < sz * sz; ++i) if (pxBuf[i] & 0x00FFFFFFu) pxBuf[i] |= 0xFF000000u;
+        }
+        SelectObject(dc, old);
+        DeleteDC(dc);
+    }
+    ReleaseDC(nullptr, screen);
+    return bmp;
+}
+
+struct FindRunningCtx {
+    WCHAR targetExe[MAX_PATH]{};
+    HWND visibleFound = nullptr;
+    HWND hiddenFound = nullptr;
+};
+
+BOOL CALLBACK visitFindRunningApp(HWND w, LPARAM lp) {
+    auto& ctx = *reinterpret_cast<FindRunningCtx*>(lp);
+    if (w == window || w == desktop::panel) return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (ex & WS_EX_TOOLWINDOW) return TRUE;
+    if (GetWindow(w, GW_OWNER) != nullptr) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return TRUE;
+    WCHAR path[MAX_PATH]{};
+    DWORD len = MAX_PATH;
+    bool match = false;
+    if (QueryFullProcessImageNameW(proc, 0, path, &len)) {
+        LPCWSTR base = path;
+        for (LPCWSTR p = path; *p; ++p) if (*p == L'\\' || *p == L'/') base = p + 1;
+        match = (lstrcmpiW(base, ctx.targetExe) == 0);
+    }
+    CloseHandle(proc);
+    if (!match) return TRUE;
+
+    bool vis = IsWindowVisible(w) != 0;
+    bool iconic = IsIconic(w) != 0;
+    int tlen = GetWindowTextLengthW(w);
+    if (tlen <= 0) return TRUE;
+    RECT wr{};
+    GetWindowRect(w, &wr);
+    if ((vis || iconic) && !ctx.visibleFound && (iconic || (wr.right - wr.left >= 120 && wr.bottom - wr.top >= 80))) {
+        ctx.visibleFound = w;
+        return FALSE;
+    }
+    if (!vis && !ctx.hiddenFound && (GetWindowLongPtrW(w, GWL_STYLE) & (WS_CAPTION | WS_OVERLAPPEDWINDOW | WS_SYSMENU))) {
+        ctx.hiddenFound = w;
+    }
+    return TRUE;
+}
+
 void launchApp(int idx) {
     if (idx < 0 || idx >= appCount || !apps[idx].path[0]) return;
+    WCHAR resolved[MAX_PATH]{};
+    resolveShortcutTarget(apps[idx].path, resolved, MAX_PATH);
+    LPCWSTR base = resolved;
+    for (LPCWSTR p = resolved; *p; ++p) if (*p == L'\\' || *p == L'/') base = p + 1;
+    int blen = lstrlenW(base);
+    if (blen > 4 && !lstrcmpiW(base + blen - 4, L".exe")) {
+        FindRunningCtx ctx{};
+        lstrcpynW(ctx.targetExe, base, MAX_PATH);
+        EnumWindows(visitFindRunningApp, reinterpret_cast<LPARAM>(&ctx));
+        HWND existing = ctx.visibleFound ? ctx.visibleFound : ctx.hiddenFound;
+        if (existing && IsWindow(existing)) {
+            if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);
+            else if (!IsWindowVisible(existing)) ShowWindow(existing, SW_SHOWNORMAL);
+            SetForegroundWindow(existing);
+            return;
+        }
+    }
     ShellExecuteW(nullptr, L"open", apps[idx].path, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
@@ -1441,10 +1576,10 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         DragFinish(hDrop);
         if (added > 0) {
-            WCHAR msg[80];
-            if (added == 1) wsprintfW(msg, L"已添加 %s", lastName);
-            else wsprintfW(msg, L"已添加 %d 个软件", added);
-            showToast(msg, 1800);
+            WCHAR toast[80];
+            if (added == 1) wsprintfW(toast, L"已添加 %s", lastName);
+            else wsprintfW(toast, L"已添加 %d 个软件", added);
+            showToast(toast, 1800);
             render();
         }
         return 0;
