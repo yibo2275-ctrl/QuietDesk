@@ -8,4 +8,4 @@ if not defined VS exit /b 1
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64_x86 || exit /b 1
 if not exist build mkdir build
 rc /nologo /fo build\app.res app.rc || exit /b 1
-cl /nologo /std:c++17 /utf-8 /W4 /O1 /MT /Fo:build\ main.cpp build\app.res user32.lib gdi32.lib shell32.lib dwmapi.lib ole32.lib /link /SUBSYSTEM:WINDOWS,6.01 /OPT:REF /OPT:ICF /OUT:Qijing.exe
+cl /nologo /std:c++17 /utf-8 /W4 /O1 /MT /Fo:build\ main.cpp build\app.res user32.lib gdi32.lib shell32.lib dwmapi.lib ole32.lib comdlg32.lib /link /SUBSYSTEM:WINDOWS,6.01 /OPT:REF /OPT:ICF /OUT:Qijing.exe

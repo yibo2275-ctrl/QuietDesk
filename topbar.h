@@ -11,16 +11,16 @@ HWND window;
 bool registered, backdrop, fullscreen, arranging, positioning, keyboardRestore;
 int length, hot, down;
 
-// Fixed layered canvas size (logical px) large enough for expanded card + drop shadow + spring overshoot.
-constexpr int canvasW = 440, canvasH = 176;
+// Fixed layered canvas size (logical px) large enough for expanded card + app dock + drop shadow + overshoot.
+constexpr int canvasW = 440, canvasH = 236;
 constexpr float padTop = 10.0f;
 
 // Island geometry targets (logical px).
 constexpr float compactW = 286.0f, compactH = 48.0f, compactR = 24.0f;
 constexpr float toastW = 344.0f;
-constexpr float expandedW = 396.0f, expandedH = 140.0f, expandedR = 28.0f;
+constexpr float expandedW = 396.0f, expandedH = 198.0f, expandedR = 28.0f;
 
-// Interactive hit zones in expanded mode (1..10).
+// Interactive hit zones in expanded mode (1..19).
 enum IslandBtn {
     BtnNone = 0,
     BtnPrev = 1,
@@ -33,8 +33,21 @@ enum IslandBtn {
     BtnClean = 8,
     BtnPanel = 9,
     BtnAlert = 10,
-    BtnMusic = 11
+    BtnMusic = 11,
+    BtnApp0 = 12, // 12..18: up to 7 custom quick-launch apps
+    BtnAddApp = 19
 };
+
+constexpr int maxApps = 7;
+struct QuickApp {
+    WCHAR path[MAX_PATH]{};
+    WCHAR name[64]{};
+    HICON icon = nullptr;
+};
+QuickApp apps[maxApps]{};
+int appCount = 0;
+bool appsLoaded = false;
+bool pickingApp = false;
 
 // Lightweight WeChat / QQ new-message alert state (via Shell Hook HSHELL_FLASH, zero polling).
 UINT shellHookMsg = 0;
@@ -72,7 +85,7 @@ bool toastActive = false;
 WCHAR toastText[48]{};
 float wavePhase = 0.0f;
 
-float hoverT[12]{}, pressT[12]{};
+float hoverT[20]{}, pressT[20]{};
 Ripple ripple{};
 ULONGLONG lastTick = 0;
 bool animRunning = false;
@@ -314,6 +327,138 @@ void jumpToMusic() {
     }
 }
 
+// --- Custom Quick-Launch Apps (Persisted in %LOCALAPPDATA%\Qijing\apps.txt) ---
+
+bool appsFilePath(WCHAR* out, int cap, bool createDir) {
+    WCHAR dir[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, dir))) return false;
+    if (lstrlenW(dir) + 20 >= cap) return false;
+    lstrcpynW(out, dir, cap);
+    lstrcatW(out, L"\\Qijing");
+    if (createDir) CreateDirectoryW(out, nullptr);
+    lstrcatW(out, L"\\apps.txt");
+    return true;
+}
+
+void extractAppName(LPCWSTR path, WCHAR* out, int cap) {
+    LPCWSTR base = path;
+    for (LPCWSTR p = path; *p; ++p) if (*p == L'\\' || *p == L'/') base = p + 1;
+    lstrcpynW(out, base, cap);
+    int len = lstrlenW(out);
+    for (int i = len - 1; i > 0; --i) {
+        if (out[i] == L'.') { out[i] = 0; break; }
+    }
+}
+
+void freeAppIcons() {
+    for (int i = 0; i < maxApps; ++i) {
+        if (apps[i].icon) { DestroyIcon(apps[i].icon); apps[i].icon = nullptr; }
+    }
+}
+
+void ensureAppIcons() {
+    for (int i = 0; i < appCount; ++i) {
+        if (!apps[i].icon && apps[i].path[0]) {
+            SHFILEINFOW sfi{};
+            if (SHGetFileInfoW(apps[i].path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON)) {
+                apps[i].icon = sfi.hIcon;
+            }
+        }
+    }
+}
+
+void saveApps() {
+    WCHAR file[MAX_PATH]{};
+    if (!appsFilePath(file, MAX_PATH, true)) return;
+    HANDLE h = CreateFileW(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    for (int i = 0; i < appCount; ++i) {
+        char utf8[MAX_PATH * 3 + 4]{};
+        int n = WideCharToMultiByte(CP_UTF8, 0, apps[i].path, -1, utf8, MAX_PATH * 3, nullptr, nullptr);
+        if (n > 1) {
+            utf8[n - 1] = '\n';
+            DWORD written = 0;
+            WriteFile(h, utf8, DWORD(n), &written, nullptr);
+        }
+    }
+    CloseHandle(h);
+}
+
+void loadApps() {
+    if (appsLoaded) { ensureAppIcons(); return; }
+    appsLoaded = true;
+    appCount = 0;
+    WCHAR file[MAX_PATH]{};
+    if (!appsFilePath(file, MAX_PATH, false)) return;
+    HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char buf[8192]{};
+    DWORD read = 0;
+    if (ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr) && read > 0) {
+        char* p = buf;
+        char* end = buf + read;
+        while (p < end && appCount < maxApps) {
+            char* nl = p;
+            while (nl < end && *nl != '\n' && *nl != '\r') ++nl;
+            int len = int(nl - p);
+            if (len > 0) {
+                WCHAR wpath[MAX_PATH]{};
+                int wn = MultiByteToWideChar(CP_UTF8, 0, p, len, wpath, MAX_PATH - 1);
+                if (wn > 0) {
+                    wpath[wn] = 0;
+                    lstrcpynW(apps[appCount].path, wpath, MAX_PATH);
+                    extractAppName(wpath, apps[appCount].name, 64);
+                    ++appCount;
+                }
+            }
+            p = nl + 1;
+            while (p < end && (*p == '\n' || *p == '\r')) ++p;
+        }
+    }
+    CloseHandle(h);
+    ensureAppIcons();
+}
+
+void removeApp(int idx) {
+    if (idx < 0 || idx >= appCount) return;
+    if (apps[idx].icon) { DestroyIcon(apps[idx].icon); apps[idx].icon = nullptr; }
+    for (int i = idx; i + 1 < appCount; ++i) apps[i] = apps[i + 1];
+    apps[appCount - 1] = QuickApp{};
+    --appCount;
+    saveApps();
+}
+
+void addCustomApp() {
+    if (appCount >= maxApps || pickingApp) return;
+    pickingApp = true;
+    WCHAR file[MAX_PATH]{};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = window;
+    ofn.lpstrFilter = L"应用程序与快捷方式 (*.exe;*.lnk)\0*.exe;*.lnk;*.bat;*.cmd;*.url\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"选择要添加到灵动岛的常用软件";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NODEREFERENCELINKS;
+    bool ok = GetOpenFileNameW(&ofn) != 0;
+    pickingApp = false;
+    if (!ok || !file[0]) return;
+    for (int i = 0; i < appCount; ++i) {
+        if (!lstrcmpiW(apps[i].path, file)) return;
+    }
+    lstrcpynW(apps[appCount].path, file, MAX_PATH);
+    extractAppName(file, apps[appCount].name, 64);
+    apps[appCount].icon = nullptr;
+    ++appCount;
+    ensureAppIcons();
+    saveApps();
+}
+
+void launchApp(int idx) {
+    if (idx < 0 || idx >= appCount || !apps[idx].path[0]) return;
+    ShellExecuteW(nullptr, L"open", apps[idx].path, nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 void sendMediaKey(WORD vk) {
     INPUT in[2]{};
     in[0].type = INPUT_KEYBOARD;
@@ -351,7 +496,17 @@ FRect btnRect(int id) {
     case BtnPanel:   return {l + 274.0f, t + 96.0f, l + 380.0f, t + 126.0f};
     case BtnAlert:   return {l + 84.0f,  t + 11.0f, l + 258.0f, t + 37.0f};
     case BtnMusic:   return {l + 18.0f,  t + 46.0f, l + 156.0f, t + 86.0f};
-    default:         return {0, 0, 0, 0};
+    default:
+        if (id >= BtnApp0 && id < BtnApp0 + maxApps) {
+            int idx = id - BtnApp0;
+            float x = l + 16.0f + float(idx) * 53.0f;
+            return {x, t + 142.0f, x + 42.0f, t + 184.0f};
+        }
+        if (id == BtnAddApp && appCount < maxApps) {
+            float x = l + 16.0f + float(appCount) * 53.0f;
+            return {x, t + 142.0f, x + 42.0f, t + 184.0f};
+        }
+        return {0, 0, 0, 0};
     }
 }
 
@@ -476,6 +631,14 @@ void draw(const Surface& s) {
             WCHAR chip[48];
             wsprintfW(chip, L"%s · 查看", alertDetail);
             s.text(ab.l + 23.0f, acy, chip, iHint, {255, 255, 255, int(expAlpha * 246.0f)});
+        } else if (hot >= BtnApp0 && hot < BtnApp0 + appCount) {
+            WCHAR tip[80];
+            wsprintfW(tip, L"打开 · %s", apps[hot - BtnApp0].name);
+            WCHAR fitted[48]{};
+            fitText(s.scratchDC, iHint, tip, fitted, 48, 165.0f);
+            s.text(l + 86.0f, t + 24.0f + slideY, fitted, iHint, {242, 242, 242, int(expAlpha * 235.0f)});
+        } else if (hot == BtnAddApp) {
+            s.text(l + 86.0f, t + 24.0f + slideY, L"添加常用软件 (右键可移除)", iHint, {235, 235, 235, int(expAlpha * 215.0f)});
         } else {
             WCHAR dateStr[40];
             wsprintfW(dateStr, L"%u月%u日 · 周%c", now.wMonth, now.wDay, L"日一二三四五六"[now.wDayOfWeek]);
@@ -613,6 +776,61 @@ void draw(const Surface& s) {
         drawPillBtn(BtnRestore, desktop::taskbar ? L"恢复任务栏" : L"隐藏任务栏", true);
         drawPillBtn(BtnClean, (desktop::taskbar && desktop::icons) ? L"退出净屏" : L"一键净屏", false);
         drawPillBtn(BtnPanel, L"打开面板", false);
+
+        // Whisper-thin glass divider before Quick-Launch App Dock.
+        s.fillRoundRect({l + 18.0f, t + 134.0f + slideY, r - 18.0f, t + 135.0f + slideY}, 0.0f,
+                        {255, 255, 255, int(expAlpha * 22.0f)}, {255, 255, 255, int(expAlpha * 22.0f)});
+
+        // Quick-Launch Custom App Tiles (up to 7) + "+" Add Button.
+        for (int i = 0; i < appCount; ++i) {
+            int bid = BtnApp0 + i;
+            float ht = hoverT[bid], pt = pressT[bid];
+            FRect br = btnRect(bid);
+            br.t += slideY; br.b += slideY;
+            br = br.scaledAroundCenter(1.0f - pt * 0.08f);
+            int bg = int(expAlpha * (lerpi(20, 48, ht) + lerpi(0, 22, pt)));
+            s.fillRoundRect(br, 12.0f, {255, 255, 255, bg}, {255, 255, 255, max(0, bg - 10)});
+            s.strokeRoundRect(br, 12.0f, 1.0f,
+                              {255, 255, 255, int(expAlpha * lerpi(56, 145, ht))},
+                              {255, 255, 255, int(expAlpha * 18.0f)});
+            if (ripple.active && ripple.id == bid) {
+                float rt = ripple.t;
+                s.radialGlow(ripple.x, ripple.y, lerpf(6.0f, 34.0f, rt),
+                             {255, 255, 255, int((1.0f - rt) * 80.0f)}, &br, 12.0f);
+            }
+            if (apps[i].icon && expAlpha > 0.35f) {
+                float isz = 26.0f * (1.0f - pt * 0.08f);
+                float ix = (br.l + br.r - isz) * 0.5f;
+                float iy = (br.t + br.b - isz) * 0.5f;
+                s.icon(ix, iy, isz, apps[i].icon);
+            } else if (apps[i].name[0]) {
+                WCHAR ch[2]{apps[i].name[0], 0};
+                s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, ch, iBody,
+                       {255, 255, 255, int(expAlpha * 235.0f)}, DT_CENTER);
+            }
+        }
+        if (appCount < maxApps) {
+            float ht = hoverT[BtnAddApp], pt = pressT[BtnAddApp];
+            FRect br = btnRect(BtnAddApp);
+            br.t += slideY; br.b += slideY;
+            br = br.scaledAroundCenter(1.0f - pt * 0.08f);
+            int bg = int(expAlpha * (lerpi(14, 40, ht) + lerpi(0, 20, pt)));
+            s.fillRoundRect(br, 12.0f, {255, 255, 255, bg}, {255, 255, 255, max(0, bg - 8)});
+            s.strokeRoundRect(br, 12.0f, 1.0f,
+                              {255, 255, 255, int(expAlpha * lerpi(52, 136, ht))},
+                              {255, 255, 255, int(expAlpha * 16.0f)});
+            if (ripple.active && ripple.id == BtnAddApp) {
+                float rt = ripple.t;
+                s.radialGlow(ripple.x, ripple.y, lerpf(6.0f, 34.0f, rt),
+                             {255, 255, 255, int((1.0f - rt) * 80.0f)}, &br, 12.0f);
+            }
+            s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f - 0.5f, L"+", iBold,
+                   {255, 255, 255, int(expAlpha * lerpi(190, 255, ht))}, DT_CENTER);
+            if (appCount == 0) {
+                s.text(br.r + 12.0f, (br.t + br.b) * 0.5f, L"点击 + 添加常用软件快捷方式",
+                       iHint, {205, 205, 205, int(expAlpha * 165.0f)});
+            }
+        }
 
         if (GetFocus() == window) {
             FRect fr = btnRect(keyboardRestore ? BtnRestore : BtnPanel);
@@ -775,7 +993,7 @@ void stepAnim() {
         if (fabsf(diff) < 0.003f) v = target;
         else { v += diff * min(1.0f, dt * speed); active = true; }
     };
-    for (int i = BtnPrev; i <= BtnMusic; ++i) {
+    for (int i = BtnPrev; i <= BtnAddApp; ++i) {
         approach(hoverT[i], hot == i ? 1.0f : 0.0f, hot == i ? 18.0f : 12.0f);
         approach(pressT[i], down == i ? 1.0f : 0.0f, down == i ? 28.0f : 16.0f);
     }
@@ -829,13 +1047,14 @@ void close() {
     }
     DestroyWindow(old);
     freeFonts();
+    freeAppIcons();
     hot = down = 0;
     dragCandidate = dragging = false;
     clearAlert();
     musicApp = MusicNone; musicHwnd = nullptr; musicTrack[0] = 0;
     wantExpanded = pinnedOpen = toastActive = false;
     expandPos = expandVel = toastPos = toastVel = 0.0f;
-    for (int i = 0; i < 12; ++i) hoverT[i] = pressT[i] = 0.0f;
+    for (int i = 0; i < 20; ++i) hoverT[i] = pressT[i] = 0.0f;
     ripple.active = false;
     fullscreen = arranging = keyboardRestore = false;
 }
@@ -912,6 +1131,7 @@ void update() {
             shellHooked = RegisterShellHookWindow(window) != 0;
             expandPos = 0.0f; expandVel = 0.0f;
             toastPos = 0.0f; toastVel = 0.0f;
+            loadApps();
             refreshMusic(false);
             tick();
             if (desktop::taskbar) showToast(L"任务栏已隐藏");
@@ -927,9 +1147,11 @@ int target(LPARAM lp) {
     float x = float(GET_X_LPARAM(lp)) * inv;
     float y = float(GET_Y_LPARAM(lp)) * inv;
     if (expandPos > 0.55f) {
-        for (int i = BtnPrev; i <= BtnMusic; ++i) {
+        for (int i = BtnPrev; i <= BtnAddApp; ++i) {
             if (i == BtnAlert && alertApp == AppNone) continue;
             if (i == BtnMusic && musicApp == MusicNone) continue;
+            if (i >= BtnApp0 && i < BtnApp0 + maxApps && (i - BtnApp0) >= appCount) continue;
+            if (i == BtnAddApp && appCount >= maxApps) continue;
             FRect r = btnRect(i);
             if (x >= r.l && x <= r.r && y >= r.t && y <= r.b) return i;
         }
@@ -958,7 +1180,12 @@ void triggerBtn(int id) {
     case BtnPanel:   openPanel(desktop::panel); break;
     case BtnAlert:   jumpToAlert(); startAnim(); break;
     case BtnMusic:   jumpToMusic(); break;
-    default: break;
+    case BtnAddApp:  addCustomApp(); render(); break;
+    default:
+        if (id >= BtnApp0 && id < BtnApp0 + appCount) {
+            launchApp(id - BtnApp0);
+        }
+        break;
     }
 }
 
@@ -1089,9 +1316,28 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE:
         hot = 0;
-        if (!pinnedOpen && !dragging) SetTimer(w, CollapseDelay, 220, nullptr);
+        if (!pinnedOpen && !dragging && !pickingApp) SetTimer(w, CollapseDelay, 220, nullptr);
         startAnim();
         return 0;
+    case WM_RBUTTONUP: {
+        int id = target(lp);
+        if (id >= BtnApp0 && id < BtnApp0 + appCount) {
+            int idx = id - BtnApp0;
+            HMENU m = CreatePopupMenu();
+            AppendMenuW(m, MF_STRING, 1, L"打开");
+            AppendMenuW(m, MF_STRING, 2, L"从灵动岛移除");
+            POINT p{};
+            GetCursorPos(&p);
+            pickingApp = true;
+            SetForegroundWindow(w);
+            int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, w, nullptr);
+            DestroyMenu(m);
+            pickingApp = false;
+            if (cmd == 1) launchApp(idx);
+            else if (cmd == 2) { removeApp(idx); render(); }
+        }
+        return 0;
+    }
     case WM_MOUSEWHEEL: {
         short delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta != 0) adjustScale(delta > 0 ? 10 : -10);
