@@ -35,7 +35,8 @@ enum IslandBtn {
     BtnAlert = 10,
     BtnMusic = 11,
     BtnApp0 = 12, // 12..18: up to 7 custom quick-launch apps
-    BtnAddApp = 19
+    BtnAddApp = 19,
+    BtnLyrics = 20
 };
 
 constexpr int maxApps = 7;
@@ -76,6 +77,7 @@ POINT dragStartCursor{}, dragStartWin{};
 bool wantExpanded = false;
 bool pinnedOpen = false;
 bool mediaPlaying = false;
+bool lyricsOn = false;
 bool muted = false;
 
 // Second-order damped spring state for Apple-like elastic morphing.
@@ -85,7 +87,7 @@ bool toastActive = false;
 WCHAR toastText[48]{};
 float wavePhase = 0.0f;
 
-float hoverT[20]{}, pressT[20]{};
+float hoverT[21]{}, pressT[21]{};
 Ripple ripple{};
 ULONGLONG lastTick = 0;
 bool animRunning = false;
@@ -236,26 +238,33 @@ struct MusicScan {
     MusicApp app = MusicNone;
     HWND hwnd = nullptr;
     WCHAR track[96]{};
+    bool lyricsVisible = false;
 };
 
 BOOL CALLBACK visitMusic(HWND w, LPARAM lp) {
     auto& scan = *reinterpret_cast<MusicScan*>(lp);
     if (!IsWindowVisible(w) && !IsIconic(w)) return TRUE;
-    int tlen = GetWindowTextLengthW(w);
-    if (tlen <= 0 || tlen > 200) return TRUE;
     MusicApp app = detectMusicApp(w);
     if (app == MusicNone) return TRUE;
+    WCHAR clsName[64]{};
+    GetClassNameW(w, clsName, 64);
     WCHAR raw[128]{};
-    GetWindowTextW(w, raw, 128);
+    int tlen = GetWindowTextLengthW(w);
+    if (tlen > 0 && tlen <= 200) GetWindowTextW(w, raw, 128);
+    // Detect NetEase / KuGou desktop lyrics window visibility.
+    if (IsWindowVisible(w) &&
+        (!lstrcmpiW(clsName, L"DesktopLyrics") || !lstrcmpiW(clsName, L"kugou_desktop_lyric") ||
+         !lstrcmpiW(raw, L"桌面歌词"))) {
+        scan.lyricsVisible = true;
+        return TRUE;
+    }
+    if (tlen <= 0 || tlen > 200) return TRUE;
     WCHAR cleaned[96]{};
-    if (cleanTrackTitle(raw, cleaned, 96)) {
+    if (!scan.track[0] && cleanTrackTitle(raw, cleaned, 96)) {
         scan.app = app;
         scan.hwnd = w;
         lstrcpynW(scan.track, cleaned, 96);
-        return FALSE;
-    }
-    if (scan.app == MusicNone) {
-        // Remember running player window even when idle/paused with generic title.
+    } else if (scan.app == MusicNone) {
         scan.app = app;
         scan.hwnd = w;
     }
@@ -711,6 +720,18 @@ void sendMediaKey(WORD vk) {
     SendInput(2, in, sizeof(INPUT));
 }
 
+// Toggle NetEase Cloud Music / KuGou desktop lyrics via their standard Ctrl + Alt + D hotkey.
+void sendLyricsHotkey() {
+    INPUT in[6]{};
+    in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_CONTROL;
+    in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = VK_MENU;
+    in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'D';
+    in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = 'D';          in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[4].type = INPUT_KEYBOARD; in[4].ki.wVk = VK_MENU;      in[4].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[5].type = INPUT_KEYBOARD; in[5].ki.wVk = VK_CONTROL;   in[5].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(6, in, sizeof(INPUT));
+}
+
 FRect currentIslandRect() {
     float e = expandPos;
     float baseW = lerpf(compactW, toastW, clamp01(toastPos));
@@ -727,17 +748,18 @@ FRect btnRect(int id) {
     float l = cx - expandedW * 0.5f;
     float t = padTop;
     switch (id) {
-    case BtnPrev:    return {l + 162.0f, t + 50.0f, l + 192.0f, t + 80.0f};
-    case BtnPlay:    return {l + 197.0f, t + 48.0f, l + 231.0f, t + 82.0f};
-    case BtnNext:    return {l + 236.0f, t + 50.0f, l + 266.0f, t + 80.0f};
-    case BtnVolDown: return {l + 278.0f, t + 52.0f, l + 306.0f, t + 80.0f};
-    case BtnMute:    return {l + 311.0f, t + 52.0f, l + 339.0f, t + 80.0f};
-    case BtnVolUp:   return {l + 344.0f, t + 52.0f, l + 372.0f, t + 80.0f};
+    case BtnPrev:    return {l + 148.0f, t + 52.0f, l + 176.0f, t + 80.0f};
+    case BtnPlay:    return {l + 180.0f, t + 49.0f, l + 214.0f, t + 83.0f};
+    case BtnNext:    return {l + 218.0f, t + 52.0f, l + 246.0f, t + 80.0f};
+    case BtnLyrics:  return {l + 254.0f, t + 52.0f, l + 282.0f, t + 80.0f};
+    case BtnVolDown: return {l + 288.0f, t + 53.0f, l + 314.0f, t + 79.0f};
+    case BtnMute:    return {l + 318.0f, t + 53.0f, l + 344.0f, t + 79.0f};
+    case BtnVolUp:   return {l + 348.0f, t + 53.0f, l + 374.0f, t + 79.0f};
     case BtnRestore: return {l + 16.0f,  t + 96.0f, l + 152.0f, t + 126.0f};
     case BtnClean:   return {l + 160.0f, t + 96.0f, l + 266.0f, t + 126.0f};
     case BtnPanel:   return {l + 274.0f, t + 96.0f, l + 380.0f, t + 126.0f};
     case BtnAlert:   return {l + 84.0f,  t + 11.0f, l + 258.0f, t + 37.0f};
-    case BtnMusic:   return {l + 18.0f,  t + 46.0f, l + 156.0f, t + 86.0f};
+    case BtnMusic:   return {l + 18.0f,  t + 46.0f, l + 144.0f, t + 86.0f};
     default:
         if (id >= BtnApp0 && id < BtnApp0 + maxApps) {
             int idx = id - BtnApp0;
@@ -881,6 +903,8 @@ void draw(const Surface& s) {
             s.text(l + 86.0f, t + 24.0f + slideY, fitted, iHint, {242, 242, 242, int(expAlpha * 235.0f)});
         } else if (hot == BtnAddApp) {
             s.text(l + 86.0f, t + 24.0f + slideY, L"添加常用软件 (右键可移除)", iHint, {235, 235, 235, int(expAlpha * 215.0f)});
+        } else if (hot == BtnLyrics) {
+            s.text(l + 86.0f, t + 24.0f + slideY, lyricsOn ? L"桌面歌词 · 已开启" : L"桌面歌词 · 点击开启", iHint, {235, 235, 235, int(expAlpha * 225.0f)});
         } else {
             WCHAR dateStr[40];
             wsprintfW(dateStr, L"%u月%u日 · 周%c", now.wMonth, now.wDay, L"日一二三四五六"[now.wDayOfWeek]);
@@ -925,10 +949,10 @@ void draw(const Surface& s) {
         }
         if (musicApp != MusicNone && musicTrack[0]) {
             WCHAR shortTrack[48]{};
-            fitText(s.scratchDC, iHint, musicTrack, shortTrack, 48, 98.0f);
-            s.text(mediaBar.l + 40.0f, my - 7.5f, shortTrack, iHint,
+            fitText(s.scratchDC, iHint, musicTrack, shortTrack, 48, 86.0f);
+            s.text(mediaBar.l + 38.0f, my - 7.5f, shortTrack, iHint,
                    {252, 252, 252, int(expAlpha * lerpi(230, 255, mht))});
-            s.text(mediaBar.l + 40.0f, my + 8.5f, musicApp == MusicNetEase ? L"网易云音乐" : L"酷狗音乐",
+            s.text(mediaBar.l + 38.0f, my + 8.5f, musicApp == MusicNetEase ? L"网易云音乐" : L"酷狗音乐",
                    iHint, {205, 205, 205, int(expAlpha * 150.0f)});
         } else {
             LPCWSTR fallback = musicApp == MusicNetEase ? L"网易云音乐"
@@ -982,6 +1006,7 @@ void draw(const Surface& s) {
         drawRoundBtn(BtnPrev, L"◁", false);
         drawRoundBtn(BtnPlay, L"", true);
         drawRoundBtn(BtnNext, L"▷", false);
+        drawRoundBtn(BtnLyrics, L"词", lyricsOn);
         drawRoundBtn(BtnVolDown, L"−", false);
         drawRoundBtn(BtnMute, muted ? L"×" : L"♪", false);
         drawRoundBtn(BtnVolUp, L"+", false);
@@ -1170,9 +1195,11 @@ void refreshMusic(bool allowToast) {
     EnumWindows(visitMusic, reinterpret_cast<LPARAM>(&scan));
     bool realPlaying = (scan.app != MusicNone) ? queryPlayerAudioActive(scan.app) : false;
     bool trackChanged = (scan.app != MusicNone && scan.track[0] && lstrcmpW(scan.track, musicTrack) != 0);
-    bool stateChanged = (scan.app != musicApp) || (lstrcmpW(scan.track, musicTrack) != 0) || (realPlaying != mediaPlaying);
+    bool stateChanged = (scan.app != musicApp) || (lstrcmpW(scan.track, musicTrack) != 0) ||
+                        (realPlaying != mediaPlaying) || (scan.lyricsVisible != lyricsOn);
     musicApp = scan.app;
     musicHwnd = scan.hwnd;
+    lyricsOn = scan.lyricsVisible;
     lstrcpynW(musicTrack, scan.track, 96);
     if (scan.app != MusicNone) mediaPlaying = realPlaying;
     else mediaPlaying = false;
@@ -1235,7 +1262,7 @@ void stepAnim() {
         if (fabsf(diff) < 0.003f) v = target;
         else { v += diff * min(1.0f, dt * speed); active = true; }
     };
-    for (int i = BtnPrev; i <= BtnAddApp; ++i) {
+    for (int i = BtnPrev; i <= BtnLyrics; ++i) {
         approach(hoverT[i], hot == i ? 1.0f : 0.0f, hot == i ? 18.0f : 12.0f);
         approach(pressT[i], down == i ? 1.0f : 0.0f, down == i ? 28.0f : 16.0f);
     }
@@ -1296,7 +1323,7 @@ void close() {
     musicApp = MusicNone; musicHwnd = nullptr; musicTrack[0] = 0;
     wantExpanded = pinnedOpen = toastActive = false;
     expandPos = expandVel = toastPos = toastVel = 0.0f;
-    for (int i = 0; i < 20; ++i) hoverT[i] = pressT[i] = 0.0f;
+    for (int i = 0; i < 21; ++i) hoverT[i] = pressT[i] = 0.0f;
     ripple.active = false;
     fullscreen = arranging = keyboardRestore = false;
 }
@@ -1390,7 +1417,7 @@ int target(LPARAM lp) {
     float x = float(GET_X_LPARAM(lp)) * inv;
     float y = float(GET_Y_LPARAM(lp)) * inv;
     if (expandPos > 0.55f) {
-        for (int i = BtnPrev; i <= BtnAddApp; ++i) {
+        for (int i = BtnPrev; i <= BtnLyrics; ++i) {
             if (i == BtnAlert && alertApp == AppNone) continue;
             if (i == BtnMusic && musicApp == MusicNone) continue;
             if (i >= BtnApp0 && i < BtnApp0 + maxApps && (i - BtnApp0) >= appCount) continue;
@@ -1415,6 +1442,7 @@ void triggerBtn(int id) {
     case BtnPrev:    sendMediaKey(VK_MEDIA_PREV_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
     case BtnPlay:    mediaPlaying = !mediaPlaying; sendMediaKey(VK_MEDIA_PLAY_PAUSE); SetTimer(window, MusicSyncTimer, 650, nullptr); startAnim(); break;
     case BtnNext:    sendMediaKey(VK_MEDIA_NEXT_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
+    case BtnLyrics:  lyricsOn = !lyricsOn; sendLyricsHotkey(); SetTimer(window, MusicSyncTimer, 350, nullptr); startAnim(); break;
     case BtnVolDown: muted = false; sendMediaKey(VK_VOLUME_DOWN); break;
     case BtnMute:    muted = !muted; sendMediaKey(VK_VOLUME_MUTE); startAnim(); break;
     case BtnVolUp:   muted = false; sendMediaKey(VK_VOLUME_UP); break;
