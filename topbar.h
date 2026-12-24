@@ -428,7 +428,21 @@ void removeApp(int idx) {
     saveApps();
 }
 
-void addCustomApp() {
+bool addAppPath(LPCWSTR path) {
+    if (!path || !*path || appCount >= maxApps) return false;
+    for (int i = 0; i < appCount; ++i) {
+        if (!lstrcmpiW(apps[i].path, path)) return false;
+    }
+    lstrcpynW(apps[appCount].path, path, MAX_PATH);
+    extractAppName(path, apps[appCount].name, 64);
+    apps[appCount].icon = nullptr;
+    ++appCount;
+    ensureAppIcons();
+    saveApps();
+    return true;
+}
+
+void addCustomAppDialog() {
     if (appCount >= maxApps || pickingApp) return;
     pickingApp = true;
     WCHAR file[MAX_PATH]{};
@@ -442,16 +456,109 @@ void addCustomApp() {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NODEREFERENCELINKS;
     bool ok = GetOpenFileNameW(&ofn) != 0;
     pickingApp = false;
-    if (!ok || !file[0]) return;
-    for (int i = 0; i < appCount; ++i) {
-        if (!lstrcmpiW(apps[i].path, file)) return;
+    if (ok && file[0]) addAppPath(file);
+}
+
+struct CandApp {
+    WCHAR path[MAX_PATH]{};
+    WCHAR name[64]{};
+};
+
+struct CandList {
+    CandApp items[28]{};
+    int count = 0;
+    bool contains(LPCWSTR path, LPCWSTR name) const {
+        for (int i = 0; i < appCount; ++i)
+            if (!lstrcmpiW(apps[i].path, path) || !lstrcmpiW(apps[i].name, name)) return true;
+        for (int i = 0; i < count; ++i)
+            if (!lstrcmpiW(items[i].path, path) || !lstrcmpiW(items[i].name, name)) return true;
+        return false;
     }
-    lstrcpynW(apps[appCount].path, file, MAX_PATH);
-    extractAppName(file, apps[appCount].name, 64);
-    apps[appCount].icon = nullptr;
-    ++appCount;
-    ensureAppIcons();
-    saveApps();
+    void push(LPCWSTR path, int maxCount) {
+        if (count >= maxCount || count >= 28) return;
+        WCHAR name[64]{};
+        extractAppName(path, name, 64);
+        if (!name[0] || !lstrcmpiW(name, L"Qijing") || !lstrcmpiW(name, L"explorer") ||
+            !lstrcmpiW(name, L"ApplicationFrameHost") || !lstrcmpiW(name, L"TextInputHost") ||
+            !lstrcmpiW(name, L"ShellExperienceHost") || !lstrcmpiW(name, L"SearchHost"))
+            return;
+        if (contains(path, name)) return;
+        lstrcpynW(items[count].path, path, MAX_PATH);
+        lstrcpynW(items[count].name, name, 64);
+        ++count;
+    }
+};
+
+BOOL CALLBACK visitRunningApps(HWND w, LPARAM lp) {
+    auto& list = *reinterpret_cast<CandList*>(lp);
+    if (list.count >= 8) return FALSE;
+    if (!IsWindowVisible(w) || w == window || w == desktop::panel) return TRUE;
+    if (GetWindowTextLengthW(w) <= 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return TRUE;
+    WCHAR path[MAX_PATH]{};
+    DWORD len = MAX_PATH;
+    if (QueryFullProcessImageNameW(proc, 0, path, &len)) list.push(path, 8);
+    CloseHandle(proc);
+    return TRUE;
+}
+
+void scanDesktopShortcuts(int csidl, CandList& list, int maxTotal) {
+    WCHAR dir[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, csidl, nullptr, 0, dir))) return;
+    WCHAR pattern[MAX_PATH]{};
+    wsprintfW(pattern, L"%s\\*.lnk", dir);
+    WIN32_FIND_DATAW fd{};
+    HANDLE fh = FindFirstFileW(pattern, &fd);
+    if (fh == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            WCHAR full[MAX_PATH]{};
+            wsprintfW(full, L"%s\\%s", dir, fd.cFileName);
+            list.push(full, maxTotal);
+        }
+    } while (list.count < maxTotal && FindNextFileW(fh, &fd));
+    FindClose(fh);
+}
+
+void addCustomApp() {
+    if (appCount >= maxApps || pickingApp || !window) return;
+    CandList list{};
+    EnumWindows(visitRunningApps, reinterpret_cast<LPARAM>(&list));
+    int runningCount = list.count;
+    scanDesktopShortcuts(CSIDL_DESKTOPDIRECTORY, list, 24);
+    scanDesktopShortcuts(CSIDL_COMMON_DESKTOPDIRECTORY, list, 28);
+
+    HMENU m = CreatePopupMenu();
+    if (runningCount > 0) {
+        AppendMenuW(m, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"— 正在运行 —");
+        for (int i = 0; i < runningCount; ++i)
+            AppendMenuW(m, MF_STRING, UINT_PTR(i + 1), list.items[i].name);
+    }
+    if (list.count > runningCount) {
+        if (runningCount > 0) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"— 桌面快捷方式 —");
+        for (int i = runningCount; i < list.count; ++i)
+            AppendMenuW(m, MF_STRING, UINT_PTR(i + 1), list.items[i].name);
+    }
+    if (list.count > 0) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 999, L"浏览其他文件…");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    pickingApp = true;
+    SetForegroundWindow(window);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, window, nullptr);
+    DestroyMenu(m);
+    pickingApp = false;
+    if (cmd == 999) {
+        addCustomAppDialog();
+    } else if (cmd >= 1 && cmd <= list.count) {
+        addAppPath(list.items[cmd - 1].path);
+    }
 }
 
 void launchApp(int idx) {
@@ -827,7 +934,7 @@ void draw(const Surface& s) {
             s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f - 0.5f, L"+", iBold,
                    {255, 255, 255, int(expAlpha * lerpi(190, 255, ht))}, DT_CENTER);
             if (appCount == 0) {
-                s.text(br.r + 12.0f, (br.t + br.b) * 0.5f, L"点击 + 添加常用软件快捷方式",
+                s.text(br.r + 12.0f, (br.t + br.b) * 0.5f, L"点击 + 快选，或直接拖入软件图标",
                        iHint, {205, 205, 205, int(expAlpha * 165.0f)});
             }
         }
@@ -1127,6 +1234,7 @@ void update() {
         bool placed = registered && position();
         positioning = false;
         if (placed) {
+            DragAcceptFiles(window, TRUE);
             if (!shellHookMsg) shellHookMsg = RegisterWindowMessageW(L"SHELLHOOK");
             shellHooked = RegisterShellHookWindow(window) != 0;
             expandPos = 0.0f; expandVel = 0.0f;
@@ -1319,6 +1427,28 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (!pinnedOpen && !dragging && !pickingApp) SetTimer(w, CollapseDelay, 220, nullptr);
         startAnim();
         return 0;
+    case WM_DROPFILES: {
+        HDROP hDrop = reinterpret_cast<HDROP>(wp);
+        UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+        int added = 0;
+        WCHAR lastName[64]{};
+        for (UINT i = 0; i < count && appCount < maxApps; ++i) {
+            WCHAR path[MAX_PATH]{};
+            if (DragQueryFileW(hDrop, i, path, MAX_PATH) && addAppPath(path)) {
+                lstrcpynW(lastName, apps[appCount - 1].name, 64);
+                ++added;
+            }
+        }
+        DragFinish(hDrop);
+        if (added > 0) {
+            WCHAR msg[80];
+            if (added == 1) wsprintfW(msg, L"已添加 %s", lastName);
+            else wsprintfW(msg, L"已添加 %d 个软件", added);
+            showToast(msg, 1800);
+            render();
+        }
+        return 0;
+    }
     case WM_RBUTTONUP: {
         int id = target(lp);
         if (id >= BtnApp0 && id < BtnApp0 + appCount) {
