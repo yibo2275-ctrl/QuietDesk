@@ -5,10 +5,12 @@ void openPanel(HWND);
 
 namespace topbar {
 constexpr auto cls = L"Qijing.Topbar.9E4345FC";
+constexpr auto trayCls = L"Qijing.TrayPopup.9E4345FC";
 constexpr UINT Notify = WM_APP + 11, Reposition = WM_APP + 12, MusicChanged = WM_APP + 13;
 constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7, TrayPosTimer = 8;
 int trayPosTries = 0;
 HWND window;
+HWND trayWin = nullptr;
 bool registered, backdrop, fullscreen, arranging, positioning, keyboardRestore;
 int length, hot, down;
 
@@ -747,15 +749,390 @@ bool placeSystemTrayBesideIsland() {
     return true;
 }
 
-// Toggle Windows System Tray Overflow popup and dock it right beside the Dynamic Island.
-void toggleSystemTray() {
+// --- Self-Drawn Obsidian Glass Tray Companion Panel ---
+
+constexpr int trayMaxApps = 12;
+constexpr int trayCanvasW = 286, trayCanvasH = 236;
+constexpr float trayCardW = 252.0f, trayCardH = 198.0f, trayCardR = 28.0f;
+
+struct TrayAppItem {
+    WCHAR path[MAX_PATH]{};
+    WCHAR name[64]{};
+    DWORD pid = 0;
+    HWND hwnd = nullptr;
+    HICON icon = nullptr;
+};
+TrayAppItem trayItems[trayMaxApps]{};
+int trayItemCount = 0;
+int trayHot = -1, trayDown = -1; // 0..11: app tile, 100: native tray button
+bool trayNativeHot = false;
+
+void freeTrayItems() {
+    for (int i = 0; i < trayMaxApps; ++i) {
+        if (trayItems[i].icon) { DestroyIcon(trayItems[i].icon); trayItems[i].icon = nullptr; }
+        trayItems[i] = TrayAppItem{};
+    }
+    trayItemCount = 0;
+}
+
+void closeTrayPopup() {
+    if (trayWin) {
+        HWND old = trayWin;
+        trayWin = nullptr;
+        DestroyWindow(old);
+    }
+    trayHot = trayDown = -1;
+    trayNativeHot = false;
+    freeTrayItems();
+}
+
+void openNativeSystemTray();
+void addAppPathAndRefresh(LPCWSTR path);
+
+struct TrayScan {
+    TrayAppItem* list;
+    int count;
+    bool contains(LPCWSTR path, LPCWSTR name) const {
+        for (int i = 0; i < count; ++i)
+            if (!lstrcmpiW(list[i].path, path) || !lstrcmpiW(list[i].name, name)) return true;
+        return false;
+    }
+};
+
+BOOL CALLBACK visitTrayApps(HWND w, LPARAM lp) {
+    auto& scan = *reinterpret_cast<TrayScan*>(lp);
+    if (scan.count >= trayMaxApps) return FALSE;
+    if (w == window || w == trayWin || w == desktop::panel) return TRUE;
+    if (GetWindow(w, GW_OWNER) != nullptr) return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (ex & WS_EX_TOOLWINDOW) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return TRUE;
+    WCHAR path[MAX_PATH]{};
+    DWORD len = MAX_PATH;
+    bool got = QueryFullProcessImageNameW(proc, 0, path, &len) != 0;
+    CloseHandle(proc);
+    if (!got) return TRUE;
+
+    // Skip Windows system binaries to keep the tray panel focused on user apps.
+    WCHAR winDir[MAX_PATH]{};
+    if (GetWindowsDirectoryW(winDir, MAX_PATH) && !CompareStringOrdinal(path, lstrlenW(winDir), winDir, lstrlenW(winDir), TRUE))
+        return TRUE;
+    WCHAR name[64]{};
+    extractAppName(path, name, 64);
+    if (!name[0] || !lstrcmpiW(name, L"Qijing") || !lstrcmpiW(name, L"NVIDIA Overlay") ||
+        !lstrcmpiW(name, L"ApplicationFrameHost") || !lstrcmpiW(name, L"TextInputHost"))
+        return TRUE;
+    if (scan.contains(path, name)) return TRUE;
+
+    // Accept visible/minimized windows OR hidden top-level windows with a title (tray-resident apps).
+    bool vis = IsWindowVisible(w) != 0;
+    bool iconic = IsIconic(w) != 0;
+    int tlen = GetWindowTextLengthW(w);
+    if (!vis && !iconic && tlen <= 0) return TRUE;
+
+    auto& item = scan.list[scan.count++];
+    lstrcpynW(item.path, path, MAX_PATH);
+    lstrcpynW(item.name, name, 64);
+    item.pid = pid;
+    item.hwnd = w;
+    SHFILEINFOW sfi{};
+    if (SHGetFileInfoW(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON))
+        item.icon = sfi.hIcon;
+    return TRUE;
+}
+
+void scanTrayApps() {
+    freeTrayItems();
+    TrayScan scan{trayItems, 0};
+    EnumWindows(visitTrayApps, reinterpret_cast<LPARAM>(&scan));
+    trayItemCount = scan.count;
+}
+
+FRect trayCardRect() {
+    float cx = float(trayCanvasW) * 0.5f;
+    return {cx - trayCardW * 0.5f, padTop, cx + trayCardW * 0.5f, padTop + trayCardH};
+}
+
+FRect trayTileRect(int idx) {
+    FRect c = trayCardRect();
+    int col = idx % 4, row = idx / 4;
+    float x = c.l + 18.0f + float(col) * 56.0f;
+    float y = c.t + 46.0f + float(row) * 48.0f;
+    return {x, y, x + 46.0f, y + 40.0f};
+}
+
+FRect trayNativeBtnRect() {
+    FRect c = trayCardRect();
+    return {c.r - 68.0f, c.t + 12.0f, c.r - 16.0f, c.t + 34.0f};
+}
+
+void drawTrayPopup(const Surface& s) {
+    ensureFonts();
+    HFONT iBody = fBody ? fBody : body;
+    HFONT iHint = fHint ? fHint : hintFont;
+    int total = s.stride * s.rows;
+    for (int i = 0; i < total; ++i) s.pixels[i] = 0x00000000u;
+
+    FRect card = trayCardRect();
+    s.dropShadow(card, trayCardR, 10.0f, 16.0f, 136);
+    RGBA bodyTop = contrast ? RGBA{8, 8, 8, 255} : RGBA{6, 6, 6, 212};
+    RGBA bodyBot = contrast ? RGBA{4, 4, 4, 255} : RGBA{0, 0, 0, 236};
+    s.fillRoundRect(card, trayCardR, bodyTop, bodyBot);
+    if (!contrast) {
+        s.radialGlow((card.l + card.r) * 0.5f, card.t - 8.0f, card.w() * 0.6f,
+                     {255, 255, 255, 28}, &card, trayCardR);
+    }
+    s.strokeRoundRect(card, trayCardR, 1.0f,
+                      {255, 255, 255, contrast ? 220 : 122},
+                      {255, 255, 255, contrast ? 160 : 28});
+
+    // Header: title (or hovered app name) + "原生" fallback pill.
+    if (trayHot >= 0 && trayHot < trayItemCount) {
+        WCHAR fitted[48]{};
+        fitText(s.scratchDC, iHint, trayItems[trayHot].name, fitted, 48, 152.0f);
+        s.text(card.l + 18.0f, card.t + 23.0f, fitted, iHint, {250, 250, 250, 245});
+    } else if (trayNativeHot) {
+        s.text(card.l + 18.0f, card.t + 23.0f, L"打开系统原生托盘", iHint, {240, 240, 240, 230});
+    } else {
+        WCHAR hdr[32];
+        wsprintfW(hdr, L"托盘应用 · %d", trayItemCount);
+        s.text(card.l + 18.0f, card.t + 23.0f, hdr, iHint, {236, 236, 236, 220});
+    }
+
+    FRect nb = trayNativeBtnRect();
+    if (trayDown == 100) nb = nb.scaledAroundCenter(0.94f);
+    int nbg = trayNativeHot ? 46 : 20;
+    s.fillRoundRect(nb, 11.0f, {255, 255, 255, nbg}, {255, 255, 255, max(8, nbg - 10)});
+    s.strokeRoundRect(nb, 11.0f, 1.0f, {255, 255, 255, trayNativeHot ? 132 : 54}, {255, 255, 255, 18});
+    s.text((nb.l + nb.r) * 0.5f, (nb.t + nb.b) * 0.5f, L"原生 ↗", iHint, {245, 245, 245, trayNativeHot ? 255 : 210}, DT_CENTER);
+
+    // Subtle divider under header.
+    s.fillRoundRect({card.l + 18.0f, card.t + 39.0f, card.r - 18.0f, card.t + 40.0f}, 0.0f,
+                    {255, 255, 255, 20}, {255, 255, 255, 20});
+
+    if (trayItemCount == 0) {
+        s.text((card.l + card.r) * 0.5f, (card.t + card.b) * 0.5f + 12.0f,
+               L"暂无后台应用", iHint, {195, 195, 195, 165}, DT_CENTER);
+        return;
+    }
+
+    for (int i = 0; i < trayItemCount; ++i) {
+        FRect tr = trayTileRect(i);
+        bool isHot = (trayHot == i), isDown = (trayDown == i);
+        if (isDown) tr = tr.scaledAroundCenter(0.92f);
+        int bg = isDown ? 64 : isHot ? 46 : 18;
+        s.fillRoundRect(tr, 12.0f, {255, 255, 255, bg}, {255, 255, 255, max(6, bg - 10)});
+        s.strokeRoundRect(tr, 12.0f, 1.0f, {255, 255, 255, isHot ? 142 : 52}, {255, 255, 255, 16});
+        if (trayItems[i].icon) {
+            float isz = isDown ? 22.0f : 24.0f;
+            s.icon((tr.l + tr.r - isz) * 0.5f, (tr.t + tr.b - isz) * 0.5f, isz, trayItems[i].icon);
+        } else if (trayItems[i].name[0]) {
+            WCHAR ch[2]{trayItems[i].name[0], 0};
+            s.text((tr.l + tr.r) * 0.5f, (tr.t + tr.b) * 0.5f, ch, iBody, {245, 245, 245, 235}, DT_CENTER);
+        }
+    }
+}
+
+void renderTrayPopup() {
+    if (!trayWin) return;
+    float sf = scaleFactor();
+    int w = max(1, int(pxf(float(trayCanvasW)) * sf + 0.5f));
+    int h = max(1, int(pxf(float(trayCanvasH)) * sf + 0.5f));
+    HDC screen = GetDC(nullptr);
+    if (!screen) return;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* data = nullptr;
+    void* scratchData = nullptr;
+    HBITMAP bmp = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &data, nullptr, 0);
+    HBITMAP sbmp = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &scratchData, nullptr, 0);
+    if (bmp && sbmp) {
+        HDC dc = CreateCompatibleDC(screen);
+        HDC sdc = CreateCompatibleDC(screen);
+        HGDIOBJ oldB = SelectObject(dc, bmp);
+        HGDIOBJ oldS = SelectObject(sdc, sbmp);
+        SetBkMode(sdc, TRANSPARENT);
+        drawTrayPopup({dc, static_cast<DWORD*>(data), sdc, static_cast<DWORD*>(scratchData), w, h, sf});
+        GdiFlush();
+        RECT wr{};
+        GetWindowRect(trayWin, &wr);
+        POINT ptDst{wr.left, wr.top};
+        SIZE sz{w, h};
+        POINT ptSrc{0, 0};
+        BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(trayWin, screen, &ptDst, &sz, dc, &ptSrc, 0, &bf, ULW_ALPHA);
+        SelectObject(dc, oldB);
+        SelectObject(sdc, oldS);
+        DeleteDC(dc);
+        DeleteDC(sdc);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (sbmp) DeleteObject(sbmp);
+    ReleaseDC(nullptr, screen);
+}
+
+void activateTrayApp(int idx) {
+    if (idx < 0 || idx >= trayItemCount) return;
+    HWND target = trayItems[idx].hwnd;
+    if (target && IsWindow(target)) {
+        if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
+        else if (!IsWindowVisible(target)) ShowWindow(target, SW_SHOWNORMAL);
+        SetForegroundWindow(target);
+        closeTrayPopup();
+        return;
+    }
+    if (trayItems[idx].path[0]) {
+        ShellExecuteW(nullptr, L"open", trayItems[idx].path, nullptr, nullptr, SW_SHOWNORMAL);
+        closeTrayPopup();
+    }
+}
+
+int trayHit(LPARAM lp) {
+    float inv = 96.0f / (float(max(96, dpi)) * scaleFactor());
+    float x = float(GET_X_LPARAM(lp)) * inv;
+    float y = float(GET_Y_LPARAM(lp)) * inv;
+    FRect nb = trayNativeBtnRect();
+    if (x >= nb.l && x <= nb.r && y >= nb.t && y <= nb.b) return 100;
+    for (int i = 0; i < trayItemCount; ++i) {
+        FRect r = trayTileRect(i);
+        if (x >= r.l && x <= r.r && y >= r.t && y <= r.b) return i;
+    }
+    return -1;
+}
+
+LRESULT CALLBACK trayProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (w != trayWin) return DefWindowProcW(w, msg, wp, lp);
+    switch (msg) {
+    case WM_NCHITTEST: {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(w, &pt);
+        float inv = 96.0f / (float(max(96, dpi)) * scaleFactor());
+        float x = float(pt.x) * inv, y = float(pt.y) * inv;
+        FRect c = trayCardRect();
+        return (x >= c.l && x <= c.r && y >= c.t && y <= c.b) ? HTCLIENT : HTTRANSPARENT;
+    }
+    case WM_MOUSEMOVE: {
+        int id = trayHit(lp);
+        bool nh = (id == 100);
+        int th = (id >= 0 && id < trayItemCount) ? id : -1;
+        if (th != trayHot || nh != trayNativeHot) {
+            trayHot = th;
+            trayNativeHot = nh;
+            TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, w, 0};
+            TrackMouseEvent(&t);
+            renderTrayPopup();
+        }
+        SetCursor(LoadCursorW(nullptr, id >= 0 ? IDC_HAND : IDC_ARROW));
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        trayHot = -1;
+        trayNativeHot = false;
+        renderTrayPopup();
+        return 0;
+    case WM_LBUTTONDOWN:
+        trayDown = trayHit(lp);
+        if (trayDown >= 0) SetCapture(w);
+        renderTrayPopup();
+        return 0;
+    case WM_LBUTTONUP: {
+        int id = trayDown;
+        trayDown = -1;
+        ReleaseCapture();
+        int cur = trayHit(lp);
+        if (id == 100 && cur == 100) {
+            closeTrayPopup();
+            openNativeSystemTray();
+        } else if (id >= 0 && id < trayItemCount && cur == id) {
+            activateTrayApp(id);
+        } else {
+            renderTrayPopup();
+        }
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        int id = trayHit(lp);
+        if (id >= 0 && id < trayItemCount) {
+            HMENU m = CreatePopupMenu();
+            AppendMenuW(m, MF_STRING, 1, L"打开窗口");
+            AppendMenuW(m, MF_STRING, 2, L"固定到灵动岛快捷栏");
+            AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(m, MF_STRING, 3, L"退出此程序");
+            POINT p{};
+            GetCursorPos(&p);
+            pickingApp = true;
+            SetForegroundWindow(w);
+            int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, w, nullptr);
+            DestroyMenu(m);
+            pickingApp = false;
+            if (cmd == 1) activateTrayApp(id);
+            else if (cmd == 2) { addAppPathAndRefresh(trayItems[id].path); }
+            else if (cmd == 3 && trayItems[id].hwnd && IsWindow(trayItems[id].hwnd)) {
+                PostMessageW(trayItems[id].hwnd, WM_CLOSE, 0, 0);
+                closeTrayPopup();
+            }
+        }
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE && !pickingApp) {
+            HWND next = reinterpret_cast<HWND>(lp);
+            if (next != window) closeTrayPopup();
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) closeTrayPopup();
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+void openTrayPopup() {
+    if (!window) return;
+    if (trayWin) { closeTrayPopup(); return; }
+    scanTrayApps();
+    float sf = scaleFactor();
+    int tw = max(1, int(pxf(float(trayCanvasW)) * sf + 0.5f));
+    int th = max(1, int(pxf(float(trayCanvasH)) * sf + 0.5f));
+    RECT wr{};
+    GetWindowRect(window, &wr);
+    int islandLeft  = wr.left + int(pxf((float(canvasW) - expandedW) * 0.5f) * sf);
+    int islandRight = wr.left + int(pxf((float(canvasW) + expandedW) * 0.5f) * sf);
+    int padSide = int(pxf((float(trayCanvasW) - trayCardW) * 0.5f) * sf);
+    int gap = px(10);
+    int screenW = GetSystemMetrics(SM_CXSCREEN);
+    int screenH = GetSystemMetrics(SM_CYSCREEN);
+    int tx = islandRight + gap - padSide;
+    int cardRight = tx + tw - padSide;
+    if (cardRight > screenW - px(8)) {
+        tx = islandLeft - gap - (tw - padSide);
+    }
+    if (tx < -padSide + px(8)) tx = -padSide + px(8);
+    int ty = wr.top;
+    if (ty + th > screenH) ty = max(0, screenH - th);
+    trayWin = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, trayCls, L"栖景 · 托盘",
+                              WS_POPUP, tx, ty, tw, th, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (trayWin) {
+        renderTrayPopup();
+        ShowWindow(trayWin, SW_SHOW);
+        SetForegroundWindow(trayWin);
+    }
+}
+
+void openNativeSystemTray() {
     HWND ov = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
     if (!ov) ov = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
     bool wasVisible = (ov && IsWindowVisible(ov));
-
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     bool invoked = false;
-    // 1. Windows 11 XAML taskbar: invoke the real "Show hidden icons" chevron via UI Automation.
     HWND bridge = tray ? FindWindowExW(tray, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr) : nullptr;
     if (bridge) {
         IUIAutomation* uia = nullptr;
@@ -787,13 +1164,10 @@ void toggleSystemTray() {
         }
     }
     if (!invoked) {
-        // 2. Classic Win7/8/10 taskbar chevron button fallback.
         HWND notify = tray ? FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
         HWND chevron = notify ? FindWindowExW(notify, nullptr, L"Button", nullptr) : nullptr;
-        if (chevron) {
-            PostMessageW(chevron, BM_CLICK, 0, 0);
-            invoked = true;
-        } else if (ov && IsWindow(ov)) {
+        if (chevron) { PostMessageW(chevron, BM_CLICK, 0, 0); invoked = true; }
+        else if (ov && IsWindow(ov)) {
             if (wasVisible) ShowWindow(ov, SW_HIDE);
             else { ShowWindow(ov, SW_SHOW); SetForegroundWindow(ov); }
             invoked = true;
@@ -801,10 +1175,12 @@ void toggleSystemTray() {
     }
     if (invoked && !wasVisible && window) {
         trayPosTries = 0;
-        if (!placeSystemTrayBesideIsland()) {
-            SetTimer(window, TrayPosTimer, 35, nullptr);
-        }
+        if (!placeSystemTrayBesideIsland()) SetTimer(window, TrayPosTimer, 35, nullptr);
     }
+}
+
+void toggleSystemTray() {
+    openTrayPopup();
 }
 // Toggle NetEase Cloud Music / KuGou desktop lyrics via their standard Ctrl + Alt + D hotkey.
 void sendLyricsHotkey() {
@@ -1387,7 +1763,12 @@ void tick() {
     render();
 }
 
+void addAppPathAndRefresh(LPCWSTR path) {
+    if (addAppPath(path) && window) render();
+}
+
 void close() {
+    closeTrayPopup();
     if (!window) return;
     stopAnim();
     KillTimer(window, CollapseDelay);
@@ -1691,7 +2072,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE:
         hot = 0;
-        if (!pinnedOpen && !dragging && !pickingApp) SetTimer(w, CollapseDelay, 220, nullptr);
+        if (!pinnedOpen && !dragging && !pickingApp && !trayWin) SetTimer(w, CollapseDelay, 220, nullptr);
         startAnim();
         return 0;
     case WM_DROPFILES: {

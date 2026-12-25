@@ -264,6 +264,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = topbar::cls;
     wc.lpfnWndProc = topbar::proc;
     if (!RegisterClassW(&wc)) return 1;
+    wc.style = 0;
+    wc.lpszClassName = topbar::trayCls;
+    wc.lpfnWndProc = topbar::trayProc;
+    if (!RegisterClassW(&wc)) return 1;
     HWND w = CreateWindowExW(WS_EX_APPWINDOW, windowClass, L"栖景 · 桌面助手", WS_POPUP,
         (area.left+area.right-px(width))/2, (area.top+area.bottom-px(height))/2,
         px(width), px(height), nullptr, nullptr, instance, nullptr);
