@@ -788,6 +788,7 @@ void closeTrayPopup() {
 
 void openNativeSystemTray();
 void addAppPathAndRefresh(LPCWSTR path);
+void showToast(LPCWSTR text, UINT ms = 1500);
 
 struct TrayScan {
     TrayAppItem* list;
@@ -979,9 +980,46 @@ void renderTrayPopup() {
     ReleaseDC(nullptr, screen);
 }
 
+bool terminateAppByPath(LPCWSTR targetPath, DWORD fallbackPid) {
+    bool killed = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        DWORD selfPid = GetCurrentProcessId();
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (!pe.th32ProcessID || pe.th32ProcessID == selfPid) continue;
+                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                if (!h) continue;
+                WCHAR p[MAX_PATH]{};
+                DWORD len = MAX_PATH;
+                if (QueryFullProcessImageNameW(h, 0, p, &len) && !lstrcmpiW(p, targetPath)) {
+                    if (TerminateProcess(h, 0)) killed = true;
+                }
+                CloseHandle(h);
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+    if (!killed && fallbackPid && fallbackPid != GetCurrentProcessId()) {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, fallbackPid);
+        if (h) {
+            if (TerminateProcess(h, 0)) killed = true;
+            CloseHandle(h);
+        }
+    }
+    return killed;
+}
+
 void activateTrayApp(int idx) {
     if (idx < 0 || idx >= trayItemCount) return;
-    HWND target = trayItems[idx].hwnd;
+    LPCWSTR base = trayItems[idx].path;
+    for (LPCWSTR p = trayItems[idx].path; *p; ++p) if (*p == L'\\' || *p == L'/') base = p + 1;
+    FindRunningCtx ctx{};
+    lstrcpynW(ctx.targetExe, base, MAX_PATH);
+    EnumWindows(visitFindRunningApp, reinterpret_cast<LPARAM>(&ctx));
+    HWND target = ctx.visibleFound ? ctx.visibleFound : (ctx.hiddenFound ? ctx.hiddenFound : trayItems[idx].hwnd);
     if (target && IsWindow(target)) {
         if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
         else if (!IsWindowVisible(target)) ShowWindow(target, SW_SHOWNORMAL);
@@ -1061,11 +1099,19 @@ LRESULT CALLBACK trayProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONUP: {
         int id = trayHit(lp);
         if (id >= 0 && id < trayItemCount) {
+            WCHAR appPath[MAX_PATH]{};
+            WCHAR appName[64]{};
+            DWORD appPid = trayItems[id].pid;
+            HWND appHwnd = trayItems[id].hwnd;
+            lstrcpynW(appPath, trayItems[id].path, MAX_PATH);
+            lstrcpynW(appName, trayItems[id].name, 64);
+
             HMENU m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING, 1, L"打开窗口");
             AppendMenuW(m, MF_STRING, 2, L"固定到灵动岛快捷栏");
             AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(m, MF_STRING, 3, L"退出此程序");
+            AppendMenuW(m, MF_STRING, 3, L"关闭窗口");
+            AppendMenuW(m, MF_STRING, 4, L"彻底退出（结束进程）");
             POINT p{};
             GetCursorPos(&p);
             pickingApp = true;
@@ -1073,11 +1119,25 @@ LRESULT CALLBACK trayProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, w, nullptr);
             DestroyMenu(m);
             pickingApp = false;
-            if (cmd == 1) activateTrayApp(id);
-            else if (cmd == 2) { addAppPathAndRefresh(trayItems[id].path); }
-            else if (cmd == 3 && trayItems[id].hwnd && IsWindow(trayItems[id].hwnd)) {
-                PostMessageW(trayItems[id].hwnd, WM_CLOSE, 0, 0);
+            if (cmd == 1) {
+                activateTrayApp(id);
+            } else if (cmd == 2) {
+                addAppPathAndRefresh(appPath);
+            } else if (cmd == 3) {
+                if (appHwnd && IsWindow(appHwnd)) PostMessageW(appHwnd, WM_CLOSE, 0, 0);
                 closeTrayPopup();
+            } else if (cmd == 4) {
+                bool ok = terminateAppByPath(appPath, appPid);
+                if (ok) {
+                    Sleep(120);
+                    scanTrayApps();
+                    renderTrayPopup();
+                    WCHAR toast[80];
+                    wsprintfW(toast, L"已退出 %s", appName);
+                    showToast(toast, 1600);
+                } else {
+                    showToast(L"无权限结束该程序", 1800);
+                }
             }
         }
         return 0;
@@ -1634,7 +1694,7 @@ void startAnim() {
     if (!animRunning) animRunning = SetTimer(window, Anim, 16, nullptr) != 0;
 }
 
-void showToast(LPCWSTR text, UINT ms = 1500) {
+void showToast(LPCWSTR text, UINT ms) {
     if (!window) return;
     lstrcpynW(toastText, text, 48);
     toastActive = true;

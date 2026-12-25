@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <uiautomation.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
