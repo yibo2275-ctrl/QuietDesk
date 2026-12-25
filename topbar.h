@@ -766,6 +766,8 @@ TrayAppItem trayItems[trayMaxApps]{};
 int trayItemCount = 0;
 int trayHot = -1, trayDown = -1; // 0..11: app tile, 100: native tray button
 bool trayNativeHot = false;
+WCHAR trayNote[48]{};
+ULONGLONG trayNoteUntil = 0;
 
 void freeTrayItems() {
     for (int i = 0; i < trayMaxApps; ++i) {
@@ -789,6 +791,7 @@ void closeTrayPopup() {
 void openNativeSystemTray();
 void addAppPathAndRefresh(LPCWSTR path);
 void showToast(LPCWSTR text, UINT ms = 1500);
+void render();
 
 struct TrayScan {
     TrayAppItem* list;
@@ -818,9 +821,10 @@ BOOL CALLBACK visitTrayApps(HWND w, LPARAM lp) {
     CloseHandle(proc);
     if (!got) return TRUE;
 
-    // Skip Windows system binaries to keep the tray panel focused on user apps.
+    // Skip Windows system binaries (CompareStringOrdinal returns CSTR_EQUAL == 2 on match).
     WCHAR winDir[MAX_PATH]{};
-    if (GetWindowsDirectoryW(winDir, MAX_PATH) && !CompareStringOrdinal(path, lstrlenW(winDir), winDir, lstrlenW(winDir), TRUE))
+    if (GetWindowsDirectoryW(winDir, MAX_PATH) &&
+        CompareStringOrdinal(path, lstrlenW(winDir), winDir, lstrlenW(winDir), TRUE) == CSTR_EQUAL)
         return TRUE;
     WCHAR name[64]{};
     extractAppName(path, name, 64);
@@ -891,8 +895,12 @@ void drawTrayPopup(const Surface& s) {
                       {255, 255, 255, contrast ? 220 : 122},
                       {255, 255, 255, contrast ? 160 : 28});
 
-    // Header: title (or hovered app name) + "原生" fallback pill.
-    if (trayHot >= 0 && trayHot < trayItemCount) {
+    // Header: transient feedback note > hovered app name > native button hint > default count.
+    if (trayNote[0] && GetTickCount64() < trayNoteUntil) {
+        WCHAR fitted[48]{};
+        fitText(s.scratchDC, iHint, trayNote, fitted, 48, 152.0f);
+        s.text(card.l + 18.0f, card.t + 23.0f, fitted, iHint, {255, 255, 255, 250});
+    } else if (trayHot >= 0 && trayHot < trayItemCount) {
         WCHAR fitted[48]{};
         fitText(s.scratchDC, iHint, trayItems[trayHot].name, fitted, 48, 152.0f);
         s.text(card.l + 18.0f, card.t + 23.0f, fitted, iHint, {250, 250, 250, 245});
@@ -1116,27 +1124,41 @@ LRESULT CALLBACK trayProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             GetCursorPos(&p);
             pickingApp = true;
             SetForegroundWindow(w);
-            int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, w, nullptr);
+            int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, w, nullptr);
             DestroyMenu(m);
+            PostMessageW(w, WM_NULL, 0, 0);
             pickingApp = false;
+            auto setTrayNote = [&](LPCWSTR txt) {
+                lstrcpynW(trayNote, txt, 48);
+                trayNoteUntil = GetTickCount64() + 2000;
+                renderTrayPopup();
+            };
             if (cmd == 1) {
                 activateTrayApp(id);
             } else if (cmd == 2) {
-                addAppPathAndRefresh(appPath);
+                if (appCount >= maxApps) {
+                    setTrayNote(L"快捷栏已满(最多7个)");
+                } else if (addAppPath(appPath)) {
+                    if (window) render();
+                    setTrayNote(L"已固定到快捷栏");
+                } else {
+                    setTrayNote(L"已在快捷栏中");
+                }
             } else if (cmd == 3) {
-                if (appHwnd && IsWindow(appHwnd)) PostMessageW(appHwnd, WM_CLOSE, 0, 0);
-                closeTrayPopup();
+                if (appHwnd && IsWindow(appHwnd)) {
+                    PostMessageW(appHwnd, WM_CLOSE, 0, 0);
+                    setTrayNote(L"已发送关闭指令");
+                }
             } else if (cmd == 4) {
                 bool ok = terminateAppByPath(appPath, appPid);
                 if (ok) {
-                    Sleep(120);
+                    Sleep(150);
                     scanTrayApps();
-                    renderTrayPopup();
-                    WCHAR toast[80];
-                    wsprintfW(toast, L"已退出 %s", appName);
-                    showToast(toast, 1600);
+                    WCHAR note[48];
+                    wsprintfW(note, L"已退出 %s", appName);
+                    setTrayNote(note);
                 } else {
-                    showToast(L"无权限结束该程序", 1800);
+                    setTrayNote(L"需管理员权限结束");
                 }
             }
         }
