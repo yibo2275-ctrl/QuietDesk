@@ -721,35 +721,54 @@ void sendMediaKey(WORD vk) {
     SendInput(2, in, sizeof(INPUT));
 }
 
-// Toggle Windows System Tray Overflow popup (works even while taskbar is hidden).
+// Toggle Windows System Tray Overflow popup (works on Win11 XAML taskbar even while taskbar is hidden).
 void toggleSystemTray() {
-    HWND overflow = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
-    if (!overflow) overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
-    if (overflow && IsWindow(overflow)) {
-        if (IsWindowVisible(overflow)) {
-            ShowWindow(overflow, SW_HIDE);
-        } else {
-            ShowWindow(overflow, SW_SHOW);
-            SetForegroundWindow(overflow);
-        }
-        return;
-    }
-    // Fallback for classic Win7/10 shell before overflow window is created.
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    // 1. Windows 11 XAML taskbar: invoke the real "Show hidden icons" chevron via UI Automation.
+    HWND bridge = tray ? FindWindowExW(tray, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr) : nullptr;
+    if (bridge) {
+        IUIAutomation* uia = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_IUIAutomation, reinterpret_cast<void**>(&uia))) && uia) {
+            IUIAutomationElement* root = nullptr;
+            bool invoked = false;
+            if (SUCCEEDED(uia->ElementFromHandle(bridge, &root)) && root) {
+                VARIANT var{};
+                var.vt = VT_BSTR;
+                var.bstrVal = SysAllocString(L"SystemTray.NormalButton");
+                IUIAutomationCondition* cond = nullptr;
+                if (var.bstrVal && SUCCEEDED(uia->CreatePropertyCondition(UIA_ClassNamePropertyId, var, &cond)) && cond) {
+                    IUIAutomationElement* btn = nullptr;
+                    if (SUCCEEDED(root->FindFirst(TreeScope_Descendants, cond, &btn)) && btn) {
+                        IUIAutomationInvokePattern* inv = nullptr;
+                        if (SUCCEEDED(btn->GetCurrentPatternAs(UIA_InvokePatternId, IID_IUIAutomationInvokePattern,
+                                                               reinterpret_cast<void**>(&inv))) && inv) {
+                            invoked = SUCCEEDED(inv->Invoke());
+                            inv->Release();
+                        }
+                        btn->Release();
+                    }
+                    cond->Release();
+                }
+                VariantClear(&var);
+                root->Release();
+            }
+            uia->Release();
+            if (invoked) return;
+        }
+    }
+    // 2. Classic Win7/8/10 taskbar chevron button fallback.
     HWND notify = tray ? FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
     HWND chevron = notify ? FindWindowExW(notify, nullptr, L"Button", nullptr) : nullptr;
     if (chevron) {
         PostMessageW(chevron, BM_CLICK, 0, 0);
         return;
     }
-    INPUT in[6]{};
-    in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_LWIN;
-    in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = 'B';
-    in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'B';      in[2].ki.dwFlags = KEYEVENTF_KEYUP;
-    in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_LWIN;  in[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    in[4].type = INPUT_KEYBOARD; in[4].ki.wVk = VK_RETURN;
-    in[5].type = INPUT_KEYBOARD; in[5].ki.wVk = VK_RETURN; in[5].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(6, in, sizeof(INPUT));
+    HWND overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    if (overflow && IsWindow(overflow)) {
+        if (IsWindowVisible(overflow)) ShowWindow(overflow, SW_HIDE);
+        else { ShowWindow(overflow, SW_SHOW); SetForegroundWindow(overflow); }
+    }
 }
 // Toggle NetEase Cloud Music / KuGou desktop lyrics via their standard Ctrl + Alt + D hotkey.
 void sendLyricsHotkey() {
