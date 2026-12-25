@@ -813,7 +813,8 @@ BOOL CALLBACK visitTrayApps(HWND w, LPARAM lp) {
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
     if (!pid || pid == GetCurrentProcessId()) return TRUE;
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    // Only show normal user-level apps that Qijing can actually control (skip elevated/protected processes).
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
     if (!proc) return TRUE;
     WCHAR path[MAX_PATH]{};
     DWORD len = MAX_PATH;
