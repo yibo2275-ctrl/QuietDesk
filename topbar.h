@@ -6,7 +6,8 @@ void openPanel(HWND);
 namespace topbar {
 constexpr auto cls = L"Qijing.Topbar.9E4345FC";
 constexpr UINT Notify = WM_APP + 11, Reposition = WM_APP + 12, MusicChanged = WM_APP + 13;
-constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7;
+constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7, TrayPosTimer = 8;
+int trayPosTries = 0;
 HWND window;
 bool registered, backdrop, fullscreen, arranging, positioning, keyboardRestore;
 int length, hot, down;
@@ -721,9 +722,39 @@ void sendMediaKey(WORD vk) {
     SendInput(2, in, sizeof(INPUT));
 }
 
-// Toggle Windows System Tray Overflow popup (works on Win11 XAML taskbar even while taskbar is hidden).
+bool placeSystemTrayBesideIsland() {
+    if (!window) return true;
+    HWND ov = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
+    if (!ov) ov = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    if (!ov || !IsWindowVisible(ov)) return false;
+    RECT wr{}, or_{};
+    if (!GetWindowRect(window, &wr) || !GetWindowRect(ov, &or_)) return true;
+    int ow = or_.right - or_.left, oh = or_.bottom - or_.top;
+    if (ow <= 0 || oh <= 0) return false;
+    float sf = scaleFactor();
+    int islandLeft  = wr.left + int(pxf((float(canvasW) - expandedW) * 0.5f) * sf);
+    int islandRight = wr.left + int(pxf((float(canvasW) + expandedW) * 0.5f) * sf);
+    int islandTop   = wr.top  + int(pxf(padTop) * sf);
+    int screenW = GetSystemMetrics(SM_CXSCREEN);
+    int screenH = GetSystemMetrics(SM_CYSCREEN);
+    int gap = px(10);
+    int tx = islandRight + gap;
+    if (tx + ow > screenW - px(8)) tx = islandLeft - ow - gap;
+    if (tx < px(8)) tx = px(8);
+    int ty = islandTop;
+    if (ty + oh > screenH - px(8)) ty = max(px(8), screenH - oh - px(8));
+    SetWindowPos(ov, HWND_TOPMOST, tx, ty, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    return true;
+}
+
+// Toggle Windows System Tray Overflow popup and dock it right beside the Dynamic Island.
 void toggleSystemTray() {
+    HWND ov = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
+    if (!ov) ov = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    bool wasVisible = (ov && IsWindowVisible(ov));
+
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    bool invoked = false;
     // 1. Windows 11 XAML taskbar: invoke the real "Show hidden icons" chevron via UI Automation.
     HWND bridge = tray ? FindWindowExW(tray, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr) : nullptr;
     if (bridge) {
@@ -731,7 +762,6 @@ void toggleSystemTray() {
         if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
                                        IID_IUIAutomation, reinterpret_cast<void**>(&uia))) && uia) {
             IUIAutomationElement* root = nullptr;
-            bool invoked = false;
             if (SUCCEEDED(uia->ElementFromHandle(bridge, &root)) && root) {
                 VARIANT var{};
                 var.vt = VT_BSTR;
@@ -754,20 +784,26 @@ void toggleSystemTray() {
                 root->Release();
             }
             uia->Release();
-            if (invoked) return;
         }
     }
-    // 2. Classic Win7/8/10 taskbar chevron button fallback.
-    HWND notify = tray ? FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
-    HWND chevron = notify ? FindWindowExW(notify, nullptr, L"Button", nullptr) : nullptr;
-    if (chevron) {
-        PostMessageW(chevron, BM_CLICK, 0, 0);
-        return;
+    if (!invoked) {
+        // 2. Classic Win7/8/10 taskbar chevron button fallback.
+        HWND notify = tray ? FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+        HWND chevron = notify ? FindWindowExW(notify, nullptr, L"Button", nullptr) : nullptr;
+        if (chevron) {
+            PostMessageW(chevron, BM_CLICK, 0, 0);
+            invoked = true;
+        } else if (ov && IsWindow(ov)) {
+            if (wasVisible) ShowWindow(ov, SW_HIDE);
+            else { ShowWindow(ov, SW_SHOW); SetForegroundWindow(ov); }
+            invoked = true;
+        }
     }
-    HWND overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
-    if (overflow && IsWindow(overflow)) {
-        if (IsWindowVisible(overflow)) ShowWindow(overflow, SW_HIDE);
-        else { ShowWindow(overflow, SW_SHOW); SetForegroundWindow(overflow); }
+    if (invoked && !wasVisible && window) {
+        trayPosTries = 0;
+        if (!placeSystemTrayBesideIsland()) {
+            SetTimer(window, TrayPosTimer, 35, nullptr);
+        }
     }
 }
 // Toggle NetEase Cloud Music / KuGou desktop lyrics via their standard Ctrl + Alt + D hotkey.
@@ -1357,6 +1393,7 @@ void close() {
     KillTimer(window, CollapseDelay);
     KillTimer(window, ToastTimer);
     KillTimer(window, MusicSyncTimer);
+    KillTimer(window, TrayPosTimer);
     HWND old = window;
     window = nullptr;
     if (musicHook) {
@@ -1597,6 +1634,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == MusicSyncTimer) {
             KillTimer(w, MusicSyncTimer);
             refreshMusic(false);
+        }
+        if (wp == TrayPosTimer) {
+            if (placeSystemTrayBesideIsland() || ++trayPosTries >= 6) {
+                KillTimer(w, TrayPosTimer);
+            }
         }
         return 0;
     case WM_PAINT: {
