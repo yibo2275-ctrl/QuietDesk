@@ -36,7 +36,8 @@ enum IslandBtn {
     BtnMusic = 11,
     BtnApp0 = 12, // 12..18: up to 7 custom quick-launch apps
     BtnAddApp = 19,
-    BtnLyrics = 20
+    BtnLyrics = 20,
+    BtnTray = 21
 };
 
 constexpr int maxApps = 7;
@@ -87,7 +88,7 @@ bool toastActive = false;
 WCHAR toastText[48]{};
 float wavePhase = 0.0f;
 
-float hoverT[21]{}, pressT[21]{};
+float hoverT[22]{}, pressT[22]{};
 Ripple ripple{};
 ULONGLONG lastTick = 0;
 bool animRunning = false;
@@ -720,6 +721,36 @@ void sendMediaKey(WORD vk) {
     SendInput(2, in, sizeof(INPUT));
 }
 
+// Toggle Windows System Tray Overflow popup (works even while taskbar is hidden).
+void toggleSystemTray() {
+    HWND overflow = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
+    if (!overflow) overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    if (overflow && IsWindow(overflow)) {
+        if (IsWindowVisible(overflow)) {
+            ShowWindow(overflow, SW_HIDE);
+        } else {
+            ShowWindow(overflow, SW_SHOW);
+            SetForegroundWindow(overflow);
+        }
+        return;
+    }
+    // Fallback for classic Win7/10 shell before overflow window is created.
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HWND notify = tray ? FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+    HWND chevron = notify ? FindWindowExW(notify, nullptr, L"Button", nullptr) : nullptr;
+    if (chevron) {
+        PostMessageW(chevron, BM_CLICK, 0, 0);
+        return;
+    }
+    INPUT in[6]{};
+    in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_LWIN;
+    in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = 'B';
+    in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'B';      in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_LWIN;  in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[4].type = INPUT_KEYBOARD; in[4].ki.wVk = VK_RETURN;
+    in[5].type = INPUT_KEYBOARD; in[5].ki.wVk = VK_RETURN; in[5].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(6, in, sizeof(INPUT));
+}
 // Toggle NetEase Cloud Music / KuGou desktop lyrics via their standard Ctrl + Alt + D hotkey.
 void sendLyricsHotkey() {
     INPUT in[6]{};
@@ -760,6 +791,7 @@ FRect btnRect(int id) {
     case BtnPanel:   return {l + 274.0f, t + 96.0f, l + 380.0f, t + 126.0f};
     case BtnAlert:   return {l + 84.0f,  t + 11.0f, l + 258.0f, t + 37.0f};
     case BtnMusic:   return {l + 18.0f,  t + 46.0f, l + 144.0f, t + 86.0f};
+    case BtnTray:    return {l + expandedW - 122.0f, t + 13.0f, l + expandedW - 72.0f, t + 35.0f};
     default:
         if (id >= BtnApp0 && id < BtnApp0 + maxApps) {
             int idx = id - BtnApp0;
@@ -905,22 +937,32 @@ void draw(const Surface& s) {
             s.text(l + 86.0f, t + 24.0f + slideY, L"添加常用软件 (右键可移除)", iHint, {235, 235, 235, int(expAlpha * 215.0f)});
         } else if (hot == BtnLyrics) {
             s.text(l + 86.0f, t + 24.0f + slideY, lyricsOn ? L"桌面歌词 · 已开启" : L"桌面歌词 · 点击开启", iHint, {235, 235, 235, int(expAlpha * 225.0f)});
+        } else if (hot == BtnTray) {
+            s.text(l + 86.0f, t + 24.0f + slideY, L"任务栏托盘图标管理", iHint, {235, 235, 235, int(expAlpha * 225.0f)});
         } else {
             WCHAR dateStr[40];
             wsprintfW(dateStr, L"%u月%u日 · 周%c", now.wMonth, now.wDay, L"日一二三四五六"[now.wDayOfWeek]);
             s.text(l + 86.0f, t + 24.0f + slideY, dateStr, iHint, {220, 220, 220, int(expAlpha * 180.0f)});
         }
 
-        // Optional laptop battery indicator (zero overhead Win32 call).
-        SYSTEM_POWER_STATUS sps{};
-        if (GetSystemPowerStatus(&sps) && sps.BatteryFlag != 128 && sps.BatteryLifePercent <= 100) {
-            WCHAR bat[16];
-            wsprintfW(bat, sps.ACLineStatus == 1 ? L"+%u%%" : L"%u%%", sps.BatteryLifePercent);
-            FRect bp{r - 118.0f, t + 14.0f + slideY, r - 72.0f, t + 34.0f + slideY};
-            s.fillRoundRect(bp, 10.0f, {255, 255, 255, int(expAlpha * 20.0f)}, {255, 255, 255, int(expAlpha * 10.0f)});
-            s.strokeRoundRect(bp, 10.0f, 1.0f, {255, 255, 255, int(expAlpha * 48.0f)}, {255, 255, 255, int(expAlpha * 16.0f)});
-            s.text((bp.l + bp.r) * 0.5f, (bp.t + bp.b) * 0.5f, bat, iHint,
-                   {235, 240, 248, int(expAlpha * 210.0f)}, DT_CENTER);
+        // System Tray Overflow toggle pill (replaces battery indicator).
+        {
+            float ht = hoverT[BtnTray], pt = pressT[BtnTray];
+            FRect tp = btnRect(BtnTray);
+            tp.t += slideY; tp.b += slideY;
+            tp = tp.scaledAroundCenter(1.0f - pt * 0.06f);
+            int bg = int(expAlpha * (lerpi(20, 48, ht) + lerpi(0, 20, pt)));
+            s.fillRoundRect(tp, 11.0f, {255, 255, 255, bg}, {255, 255, 255, max(0, bg - 10)});
+            s.strokeRoundRect(tp, 11.0f, 1.0f,
+                              {255, 255, 255, int(expAlpha * lerpi(54, 136, ht))},
+                              {255, 255, 255, int(expAlpha * 18.0f)});
+            if (ripple.active && ripple.id == BtnTray) {
+                float rt = ripple.t;
+                s.radialGlow(ripple.x, ripple.y, lerpf(6.0f, 40.0f, rt),
+                             {255, 255, 255, int((1.0f - rt) * 80.0f)}, &tp, 11.0f);
+            }
+            s.text((tp.l + tp.r) * 0.5f, (tp.t + tp.b) * 0.5f, L"托盘", iHint,
+                   {248, 248, 248, int(expAlpha * lerpi(215, 255, ht))}, DT_CENTER);
         }
         s.text(r - 18.0f, t + 24.0f + slideY, clockStr, iBold, {255, 255, 255, int(expAlpha * 252.0f)}, DT_RIGHT);
 
@@ -1262,7 +1304,7 @@ void stepAnim() {
         if (fabsf(diff) < 0.003f) v = target;
         else { v += diff * min(1.0f, dt * speed); active = true; }
     };
-    for (int i = BtnPrev; i <= BtnLyrics; ++i) {
+    for (int i = BtnPrev; i <= BtnTray; ++i) {
         approach(hoverT[i], hot == i ? 1.0f : 0.0f, hot == i ? 18.0f : 12.0f);
         approach(pressT[i], down == i ? 1.0f : 0.0f, down == i ? 28.0f : 16.0f);
     }
@@ -1323,7 +1365,7 @@ void close() {
     musicApp = MusicNone; musicHwnd = nullptr; musicTrack[0] = 0;
     wantExpanded = pinnedOpen = toastActive = false;
     expandPos = expandVel = toastPos = toastVel = 0.0f;
-    for (int i = 0; i < 21; ++i) hoverT[i] = pressT[i] = 0.0f;
+    for (int i = 0; i < 22; ++i) hoverT[i] = pressT[i] = 0.0f;
     ripple.active = false;
     fullscreen = arranging = keyboardRestore = false;
 }
@@ -1417,7 +1459,7 @@ int target(LPARAM lp) {
     float x = float(GET_X_LPARAM(lp)) * inv;
     float y = float(GET_Y_LPARAM(lp)) * inv;
     if (expandPos > 0.55f) {
-        for (int i = BtnPrev; i <= BtnLyrics; ++i) {
+        for (int i = BtnPrev; i <= BtnTray; ++i) {
             if (i == BtnAlert && alertApp == AppNone) continue;
             if (i == BtnMusic && musicApp == MusicNone) continue;
             if (i >= BtnApp0 && i < BtnApp0 + maxApps && (i - BtnApp0) >= appCount) continue;
@@ -1443,6 +1485,7 @@ void triggerBtn(int id) {
     case BtnPlay:    mediaPlaying = !mediaPlaying; sendMediaKey(VK_MEDIA_PLAY_PAUSE); SetTimer(window, MusicSyncTimer, 650, nullptr); startAnim(); break;
     case BtnNext:    sendMediaKey(VK_MEDIA_NEXT_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
     case BtnLyrics:  lyricsOn = !lyricsOn; sendLyricsHotkey(); SetTimer(window, MusicSyncTimer, 350, nullptr); startAnim(); break;
+    case BtnTray:    toggleSystemTray(); break;
     case BtnVolDown: muted = false; sendMediaKey(VK_VOLUME_DOWN); break;
     case BtnMute:    muted = !muted; sendMediaKey(VK_VOLUME_MUTE); startAnim(); break;
     case BtnVolUp:   muted = false; sendMediaKey(VK_VOLUME_UP); break;
