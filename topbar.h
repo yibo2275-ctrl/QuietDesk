@@ -7,7 +7,7 @@ namespace topbar {
 constexpr auto cls = L"Qijing.Topbar.9E4345FC";
 constexpr auto trayCls = L"Qijing.TrayPopup.9E4345FC";
 constexpr UINT Notify = WM_APP + 11, Reposition = WM_APP + 12, MusicChanged = WM_APP + 13;
-constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7, TrayPosTimer = 8;
+constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7, TrayPosTimer = 8, AppHoldTimer = 9;
 int trayPosTries = 0;
 HWND window;
 HWND trayWin = nullptr;
@@ -53,6 +53,12 @@ QuickApp apps[maxApps]{};
 int appCount = 0;
 bool appsLoaded = false;
 bool pickingApp = false;
+
+// Long-press drag-to-reorder state for quick-launch app icons.
+int appHoldIdx = -1;
+bool appReordering = false;
+float appHoldStartX = 0.0f;
+float appDragX = 0.0f;
 
 // Lightweight WeChat / QQ new-message alert state (via Shell Hook HSHELL_FLASH, zero polling).
 UINT shellHookMsg = 0;
@@ -1441,6 +1447,8 @@ void draw(const Surface& s) {
             WCHAR chip[48];
             wsprintfW(chip, L"%s · 查看", alertDetail);
             s.text(ab.l + 23.0f, acy, chip, iHint, {255, 255, 255, int(expAlpha * 246.0f)});
+        } else if (appReordering) {
+            s.text(l + 86.0f, t + 24.0f + slideY, L"左右拖动调整图标顺序", iHint, {250, 250, 250, int(expAlpha * 245.0f)});
         } else if (hot >= BtnApp0 && hot < BtnApp0 + appCount) {
             WCHAR tip[80];
             wsprintfW(tip, L"打开 · %s", apps[hot - BtnApp0].name);
@@ -1604,25 +1612,37 @@ void draw(const Surface& s) {
         s.fillRoundRect({l + 18.0f, t + 134.0f + slideY, r - 18.0f, t + 135.0f + slideY}, 0.0f,
                         {255, 255, 255, int(expAlpha * 22.0f)}, {255, 255, 255, int(expAlpha * 22.0f)});
 
-        // Quick-Launch Custom App Tiles (up to 7) + "+" Add Button.
-        for (int i = 0; i < appCount; ++i) {
+        // Quick-Launch Custom App Tiles (up to 7, supports long-press drag-to-reorder) + "+" Add Button.
+        auto drawAppTile = [&](int i, bool floating) {
             int bid = BtnApp0 + i;
-            float ht = hoverT[bid], pt = pressT[bid];
+            float ht = floating ? 1.0f : hoverT[bid];
+            float pt = floating ? 0.0f : pressT[bid];
             FRect br = btnRect(bid);
-            br.t += slideY; br.b += slideY;
-            br = br.scaledAroundCenter(1.0f - pt * 0.08f);
-            int bg = int(expAlpha * (lerpi(20, 48, ht) + lerpi(0, 22, pt)));
+            if (floating) {
+                float hw = br.w() * 0.5f;
+                br.l = appDragX - hw;
+                br.r = appDragX + hw;
+                br = br.scaledAroundCenter(1.12f);
+                br.t += slideY - 3.0f;
+                br.b += slideY - 3.0f;
+                s.dropShadow(br, 13.0f, 6.0f, 10.0f, int(expAlpha * 130.0f));
+            } else {
+                br.t += slideY; br.b += slideY;
+                br = br.scaledAroundCenter(1.0f - pt * 0.08f);
+            }
+            int bg = floating ? int(expAlpha * 62.0f)
+                              : int(expAlpha * (lerpi(20, 48, ht) + lerpi(0, 22, pt)));
             s.fillRoundRect(br, 12.0f, {255, 255, 255, bg}, {255, 255, 255, max(0, bg - 10)});
-            s.strokeRoundRect(br, 12.0f, 1.0f,
-                              {255, 255, 255, int(expAlpha * lerpi(56, 145, ht))},
-                              {255, 255, 255, int(expAlpha * 18.0f)});
-            if (ripple.active && ripple.id == bid) {
+            s.strokeRoundRect(br, 12.0f, floating ? 1.4f : 1.0f,
+                              {255, 255, 255, int(expAlpha * (floating ? 225.0f : float(lerpi(56, 145, ht))))},
+                              {255, 255, 255, int(expAlpha * (floating ? 80.0f : 18.0f))});
+            if (!floating && ripple.active && ripple.id == bid) {
                 float rt = ripple.t;
                 s.radialGlow(ripple.x, ripple.y, lerpf(6.0f, 34.0f, rt),
                              {255, 255, 255, int((1.0f - rt) * 80.0f)}, &br, 12.0f);
             }
             if (apps[i].icon && expAlpha > 0.35f) {
-                float isz = 26.0f * (1.0f - pt * 0.08f);
+                float isz = floating ? 28.0f : 26.0f * (1.0f - pt * 0.08f);
                 float ix = (br.l + br.r - isz) * 0.5f;
                 float iy = (br.t + br.b - isz) * 0.5f;
                 s.icon(ix, iy, isz, apps[i].icon);
@@ -1631,6 +1651,13 @@ void draw(const Surface& s) {
                 s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, ch, iBody,
                        {255, 255, 255, int(expAlpha * 235.0f)}, DT_CENTER);
             }
+        };
+        for (int i = 0; i < appCount; ++i) {
+            if (appReordering && i == appHoldIdx) continue;
+            drawAppTile(i, false);
+        }
+        if (appReordering && appHoldIdx >= 0 && appHoldIdx < appCount) {
+            drawAppTile(appHoldIdx, true);
         }
         if (appCount < maxApps) {
             float ht = hoverT[BtnAddApp], pt = pressT[BtnAddApp];
@@ -1858,6 +1885,9 @@ void close() {
     KillTimer(window, ToastTimer);
     KillTimer(window, MusicSyncTimer);
     KillTimer(window, TrayPosTimer);
+    KillTimer(window, AppHoldTimer);
+    appHoldIdx = -1;
+    appReordering = false;
     HWND old = window;
     window = nullptr;
     if (musicHook) {
@@ -2104,6 +2134,15 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(w, TrayPosTimer);
             }
         }
+        if (wp == AppHoldTimer) {
+            KillTimer(w, AppHoldTimer);
+            if (appHoldIdx >= 0 && appHoldIdx < appCount && !appReordering) {
+                appReordering = true;
+                FRect br = btnRect(BtnApp0 + appHoldIdx);
+                appDragX = (br.l + br.r) * 0.5f;
+                render();
+            }
+        }
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -2112,6 +2151,39 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (appHoldIdx >= 0 && appHoldIdx < appCount) {
+            float inv = 96.0f / (float(max(96, dpi)) * scaleFactor());
+            float lx = float(GET_X_LPARAM(lp)) * inv;
+            if (!appReordering && fabsf(lx - appHoldStartX) >= 8.0f) {
+                KillTimer(w, AppHoldTimer);
+                appReordering = true;
+            }
+            if (appReordering) {
+                float cx = float(canvasW) * 0.5f;
+                float l = cx - expandedW * 0.5f;
+                float minX = l + 37.0f;
+                float maxX = l + 37.0f + float(max(0, appCount - 1)) * 53.0f;
+                appDragX = max(minX, min(maxX, lx));
+                int targetIdx = int((appDragX - (l + 16.0f)) / 53.0f);
+                if (targetIdx < 0) targetIdx = 0;
+                if (targetIdx >= appCount) targetIdx = appCount - 1;
+                if (targetIdx != appHoldIdx) {
+                    QuickApp moved = apps[appHoldIdx];
+                    if (targetIdx > appHoldIdx) {
+                        for (int i = appHoldIdx; i < targetIdx; ++i) apps[i] = apps[i + 1];
+                    } else {
+                        for (int i = appHoldIdx; i > targetIdx; --i) apps[i] = apps[i - 1];
+                    }
+                    apps[targetIdx] = moved;
+                    appHoldIdx = targetIdx;
+                    down = BtnApp0 + appHoldIdx;
+                    hot = down;
+                }
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                render();
+                return 0;
+            }
+        }
         if (dragCandidate) {
             POINT cur{};
             GetCursorPos(&cur);
@@ -2224,6 +2296,13 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             ripple.x = float(GET_X_LPARAM(lp)) * inv;
             ripple.y = float(GET_Y_LPARAM(lp)) * inv;
             ripple.t = 0.0f;
+            if (id >= BtnApp0 && id < BtnApp0 + appCount) {
+                appHoldIdx = id - BtnApp0;
+                appReordering = false;
+                appHoldStartX = ripple.x;
+                appDragX = ripple.x;
+                SetTimer(w, AppHoldTimer, 240, nullptr);
+            }
             startAnim();
         } else {
             dragCandidate = true;
@@ -2238,27 +2317,40 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONUP: {
         int id = down;
+        bool wasReordering = appReordering;
         bool wasDragCandidate = dragCandidate;
         bool wasDragging = dragging;
+        KillTimer(w, AppHoldTimer);
+        appHoldIdx = -1;
+        appReordering = false;
         dragCandidate = dragging = false;
         down = 0;
         ReleaseCapture();
-        startAnim();
-        if (id && target(lp) == id) {
-            triggerBtn(id);
-        } else if (wasDragCandidate && !wasDragging) {
-            if (expandPos < 0.35f && alertApp != AppNone) {
-                jumpToAlert();
-                startAnim();
-            } else {
-                pinnedOpen = !pinnedOpen;
-                wantExpanded = pinnedOpen;
-                startAnim();
+        if (wasReordering) {
+            saveApps();
+            render();
+        } else {
+            startAnim();
+            if (id && target(lp) == id) {
+                triggerBtn(id);
+            } else if (wasDragCandidate && !wasDragging) {
+                if (expandPos < 0.35f && alertApp != AppNone) {
+                    jumpToAlert();
+                    startAnim();
+                } else {
+                    pinnedOpen = !pinnedOpen;
+                    wantExpanded = pinnedOpen;
+                    startAnim();
+                }
             }
         }
         return 0;
     }
     case WM_CAPTURECHANGED:
+        KillTimer(w, AppHoldTimer);
+        if (appReordering) saveApps();
+        appHoldIdx = -1;
+        appReordering = false;
         down = 0;
         dragCandidate = dragging = false;
         startAnim();
