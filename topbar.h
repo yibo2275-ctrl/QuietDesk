@@ -1306,9 +1306,9 @@ FRect btnRect(int id) {
     case BtnVolDown: return {l + 288.0f, t + 53.0f, l + 314.0f, t + 79.0f};
     case BtnMute:    return {l + 318.0f, t + 53.0f, l + 344.0f, t + 79.0f};
     case BtnVolUp:   return {l + 348.0f, t + 53.0f, l + 374.0f, t + 79.0f};
-    case BtnRestore: return {l + 16.0f,  t + 96.0f, l + 152.0f, t + 126.0f};
-    case BtnClean:   return {l + 160.0f, t + 96.0f, l + 266.0f, t + 126.0f};
-    case BtnPanel:   return {l + 274.0f, t + 96.0f, l + 380.0f, t + 126.0f};
+    case BtnRestore: return {l + 16.0f,  t + 96.0f, l + 132.0f, t + 126.0f};
+    case BtnClean:   return {l + 140.0f, t + 96.0f, l + 256.0f, t + 126.0f};
+    case BtnPanel:   return {l + 264.0f, t + 96.0f, l + 380.0f, t + 126.0f};
     case BtnAlert:   return {l + 84.0f,  t + 11.0f, l + 258.0f, t + 37.0f};
     case BtnMusic:   return {l + 18.0f,  t + 46.0f, l + 144.0f, t + 86.0f};
     case BtnTray:    return {l + expandedW - 122.0f, t + 13.0f, l + expandedW - 72.0f, t + 35.0f};
@@ -1604,7 +1604,7 @@ void draw(const Surface& s) {
             s.text((br.l + br.r) * 0.5f, (br.t + br.b) * 0.5f, labelText, iHint, tc, DT_CENTER);
         };
 
-        drawPillBtn(BtnRestore, desktop::taskbar ? L"恢复任务栏" : L"隐藏任务栏", true);
+        drawPillBtn(BtnRestore, desktop::taskbar ? L"恢复任务栏" : L"隐藏任务栏", false);
         drawPillBtn(BtnClean, (desktop::taskbar && desktop::icons) ? L"退出净屏" : L"一键净屏", false);
         drawPillBtn(BtnPanel, L"打开面板", false);
 
