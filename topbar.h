@@ -220,10 +220,11 @@ bool queryPlayerAudioActive(MusicApp targetApp) {
 
 bool cleanTrackTitle(LPCWSTR raw, WCHAR* out, int cap) {
     if (!raw || !*raw) return false;
-    // Skip generic idle/auxiliary window titles.
+    // Skip generic idle, lyrics, lock, and auxiliary helper window titles.
     if (!lstrcmpiW(raw, L"网易云音乐") || !lstrcmpiW(raw, L"酷狗音乐") ||
-        !lstrcmpiW(raw, L"桌面歌词") || !lstrcmpiW(raw, L"迷你模式") ||
-        !lstrcmpiW(raw, L"KuGou") || !lstrcmpiW(raw, L"CloudMusic"))
+        !lstrcmpiW(raw, L"桌面歌词") || !lstrcmpiW(raw, L"桌面歌词解锁") ||
+        !lstrcmpiW(raw, L"迷你模式") || !lstrcmpiW(raw, L"KuGou") ||
+        !lstrcmpiW(raw, L"CloudMusic") || wcsstr(raw, L"桌面歌词") != nullptr)
         return false;
     WCHAR buf[128]{};
     lstrcpynW(buf, raw, 128);
@@ -249,11 +250,11 @@ struct MusicScan {
     HWND hwnd = nullptr;
     WCHAR track[96]{};
     bool lyricsVisible = false;
+    bool mainMatched = false;
 };
 
 BOOL CALLBACK visitMusic(HWND w, LPARAM lp) {
     auto& scan = *reinterpret_cast<MusicScan*>(lp);
-    if (!IsWindowVisible(w) && !IsIconic(w)) return TRUE;
     MusicApp app = detectMusicApp(w);
     if (app == MusicNone) return TRUE;
     WCHAR clsName[64]{};
@@ -268,13 +269,19 @@ BOOL CALLBACK visitMusic(HWND w, LPARAM lp) {
         scan.lyricsVisible = true;
         return TRUE;
     }
+    // Check main player window even when closed/minimized to the system tray!
+    bool isMainCls = (!lstrcmpiW(clsName, L"OrpheusBrowserHost") || !lstrcmpiW(clsName, L"kugou_ui_window"));
+    if (!isMainCls && !IsWindowVisible(w) && !IsIconic(w)) return TRUE;
     if (tlen <= 0 || tlen > 200) return TRUE;
     WCHAR cleaned[96]{};
-    if (!scan.track[0] && cleanTrackTitle(raw, cleaned, 96)) {
-        scan.app = app;
-        scan.hwnd = w;
-        lstrcpynW(scan.track, cleaned, 96);
-    } else if (scan.app == MusicNone) {
+    if (cleanTrackTitle(raw, cleaned, 96)) {
+        if (!scan.mainMatched || isMainCls) {
+            scan.app = app;
+            scan.hwnd = w;
+            lstrcpynW(scan.track, cleaned, 96);
+            if (isMainCls) scan.mainMatched = true;
+        }
+    } else if (scan.app == MusicNone || (isMainCls && !scan.mainMatched)) {
         scan.app = app;
         scan.hwnd = w;
     }
