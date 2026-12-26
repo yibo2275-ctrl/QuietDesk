@@ -199,7 +199,7 @@ bool queryPlayerAudioActive(MusicApp targetApp) {
                                             meter->GetPeakValue(&peak);
                                             meter->Release();
                                         }
-                                        if (peak > 0.0005f) playing = true;
+                                        if (peak > 0.003f) playing = true;
                                     }
                                     ctrl2->Release();
                                 }
@@ -349,6 +349,7 @@ void fitText(HDC dc, HFONT face, LPCWSTR src, WCHAR* dst, int cap, float maxLogi
 void jumpToMusic() {
     if (musicHwnd && IsWindow(musicHwnd)) {
         if (IsIconic(musicHwnd)) ShowWindow(musicHwnd, SW_RESTORE);
+        else if (!IsWindowVisible(musicHwnd)) ShowWindow(musicHwnd, SW_SHOWNORMAL);
         SetForegroundWindow(musicHwnd);
     }
 }
@@ -2070,9 +2071,9 @@ void collapseIsland() {
 
 void triggerBtn(int id) {
     switch (id) {
-    case BtnPrev:    sendMediaKey(VK_MEDIA_PREV_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
-    case BtnPlay:    mediaPlaying = !mediaPlaying; sendMediaKey(VK_MEDIA_PLAY_PAUSE); SetTimer(window, MusicSyncTimer, 650, nullptr); startAnim(); break;
-    case BtnNext:    sendMediaKey(VK_MEDIA_NEXT_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
+    case BtnPrev:    sendMediaKey(VK_MEDIA_PREV_TRACK); SetTimer(window, MusicSyncTimer, 600, nullptr); break;
+    case BtnPlay:    mediaPlaying = !mediaPlaying; sendMediaKey(VK_MEDIA_PLAY_PAUSE); SetTimer(window, MusicSyncTimer, 1450, nullptr); startAnim(); break;
+    case BtnNext:    sendMediaKey(VK_MEDIA_NEXT_TRACK); SetTimer(window, MusicSyncTimer, 600, nullptr); break;
     case BtnLyrics:  lyricsOn = !lyricsOn; sendLyricsHotkey(); SetTimer(window, MusicSyncTimer, 350, nullptr); startAnim(); break;
     case BtnTray:    toggleSystemTray(); break;
     case BtnVolDown: muted = false; sendMediaKey(VK_VOLUME_DOWN); break;
