@@ -7,7 +7,7 @@ namespace topbar {
 constexpr auto cls = L"Qijing.Topbar.9E4345FC";
 constexpr auto trayCls = L"Qijing.TrayPopup.9E4345FC";
 constexpr UINT Notify = WM_APP + 11, Reposition = WM_APP + 12, MusicChanged = WM_APP + 13;
-constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7, TrayPosTimer = 8, AppHoldTimer = 9;
+constexpr UINT_PTR Clock = 2, Anim = 4, CollapseDelay = 5, ToastTimer = 6, MusicSyncTimer = 7, TrayPosTimer = 8, AppHoldTimer = 9, HoverGuardTimer = 10;
 int trayPosTries = 0;
 HWND window;
 HWND trayWin = nullptr;
@@ -783,6 +783,9 @@ void freeTrayItems() {
     trayItemCount = 0;
 }
 
+void startAnim();
+bool isCursorOverIsland();
+
 void closeTrayPopup() {
     if (trayWin) {
         HWND old = trayWin;
@@ -792,6 +795,10 @@ void closeTrayPopup() {
     trayHot = trayDown = -1;
     trayNativeHot = false;
     freeTrayItems();
+    if (window && (wantExpanded || pinnedOpen) && !isCursorOverIsland()) {
+        pinnedOpen = false;
+        SetTimer(window, CollapseDelay, 200, nullptr);
+    }
 }
 
 void openNativeSystemTray();
@@ -1886,6 +1893,7 @@ void close() {
     KillTimer(window, MusicSyncTimer);
     KillTimer(window, TrayPosTimer);
     KillTimer(window, AppHoldTimer);
+    KillTimer(window, HoverGuardTimer);
     appHoldIdx = -1;
     appReordering = false;
     HWND old = window;
@@ -2029,6 +2037,30 @@ bool inIsland(POINT clientPt) {
     return x >= r.l && x <= r.r && y >= r.t && y <= r.b;
 }
 
+bool isCursorOverIsland() {
+    if (!window) return false;
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    POINT cp = pt;
+    ScreenToClient(window, &cp);
+    if (inIsland(cp)) return true;
+    if (trayWin && IsWindowVisible(trayWin)) {
+        RECT tr{};
+        if (GetWindowRect(trayWin, &tr) && PtInRect(&tr, pt)) return true;
+    }
+    return false;
+}
+
+void collapseIsland() {
+    if (!window) return;
+    KillTimer(window, CollapseDelay);
+    KillTimer(window, HoverGuardTimer);
+    wantExpanded = false;
+    pinnedOpen = false;
+    hot = 0;
+    startAnim();
+}
+
 void triggerBtn(int id) {
     switch (id) {
     case BtnPrev:    sendMediaKey(VK_MEDIA_PREV_TRACK); SetTimer(window, MusicSyncTimer, 450, nullptr); break;
@@ -2041,13 +2073,14 @@ void triggerBtn(int id) {
     case BtnVolUp:   muted = false; sendMediaKey(VK_VOLUME_UP); break;
     case BtnRestore: action(desktop::panel, Bar); break;
     case BtnClean:   action(desktop::panel, Clean); break;
-    case BtnPanel:   openPanel(desktop::panel); break;
-    case BtnAlert:   jumpToAlert(); startAnim(); break;
-    case BtnMusic:   jumpToMusic(); break;
+    case BtnPanel:   openPanel(desktop::panel); collapseIsland(); break;
+    case BtnAlert:   jumpToAlert(); collapseIsland(); break;
+    case BtnMusic:   jumpToMusic(); collapseIsland(); break;
     case BtnAddApp:  addCustomApp(); render(); break;
     default:
         if (id >= BtnApp0 && id < BtnApp0 + appCount) {
             launchApp(id - BtnApp0);
+            collapseIsland();
         }
         break;
     }
@@ -2117,8 +2150,16 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == Anim) stepAnim();
         if (wp == CollapseDelay) {
             KillTimer(w, CollapseDelay);
-            wantExpanded = false;
-            startAnim();
+            if (!dragging && !appReordering && !pickingApp && !trayWin && !isCursorOverIsland()) {
+                collapseIsland();
+            }
+        }
+        if (wp == HoverGuardTimer) {
+            if (!wantExpanded && !pinnedOpen) {
+                KillTimer(w, HoverGuardTimer);
+            } else if (!dragging && !appReordering && !pickingApp && !trayWin && !isCursorOverIsland()) {
+                collapseIsland();
+            }
         }
         if (wp == ToastTimer) {
             KillTimer(w, ToastTimer);
@@ -2212,6 +2253,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(w, CollapseDelay);
         if (!wantExpanded) {
             wantExpanded = true;
+            SetTimer(w, HoverGuardTimer, 300, nullptr);
             refreshMusic(false);
             startAnim();
         }
@@ -2337,9 +2379,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 if (expandPos < 0.35f && alertApp != AppNone) {
                     jumpToAlert();
                     startAnim();
+                } else if (wantExpanded) {
+                    collapseIsland();
                 } else {
-                    pinnedOpen = !pinnedOpen;
-                    wantExpanded = pinnedOpen;
+                    wantExpanded = true;
+                    SetTimer(w, HoverGuardTimer, 300, nullptr);
+                    refreshMusic(false);
                     startAnim();
                 }
             }
