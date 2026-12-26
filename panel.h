@@ -507,27 +507,27 @@ PanelAnim anim;
 // --- Panel Drawing ---
 
 void drawPanel(const Surface& s) {
-    // 1. Deep obsidian black frosted glass base (rich glassy black over Win11 Acrylic).
+    // 1. Deep glossy obsidian-black frosted glass base (matches Dynamic Island 1:1 over Win11 Acrylic).
     if (panelGlass) {
-        s.fillBackdrop({4, 4, 4, 156}, {0, 0, 0, 186}, false);
+        s.fillBackdrop({2, 2, 2, 204}, {0, 0, 0, 228}, false);
     } else {
-        s.fillBackdrop({14, 14, 14, 255}, {4, 4, 4, 255}, true);
+        s.fillBackdrop({10, 10, 10, 255}, {2, 2, 2, 255}, true);
     }
 
-    // 2. Crisp pure-white liquid-glass specular sheen (contrasts sharply against deep black glass).
+    // 2. Focused crystal-white upper glass specular sheen (keeps body pitch-deep black, not washed gray).
     if (!contrast) {
-        s.radialGlow(430.0f, 14.0f, 255.0f, {255, 255, 255, panelGlass ? 34 : 24});
-        s.radialGlow(54.0f, 110.0f, 190.0f, {255, 255, 255, panelGlass ? 16 : 11});
+        s.radialGlow(float(width) * 0.5f, -20.0f, 230.0f, {255, 255, 255, panelGlass ? 22 : 16});
+        s.radialGlow(435.0f, 10.0f, 130.0f, {255, 255, 255, panelGlass ? 18 : 12});
         if (anim.sheenT < 1.0f) {
             float sx = lerpf(-80.0f, float(width) + 80.0f, anim.sheenT);
-            int sa = int(sinf(anim.sheenT * 3.14159f) * 34.0f);
-            s.radialGlow(sx, 80.0f, 210.0f, {255, 255, 255, sa});
+            int sa = int(sinf(anim.sheenT * 3.14159f) * 32.0f);
+            s.radialGlow(sx, 72.0f, 190.0f, {255, 255, 255, sa});
         }
     }
 
     // Crisp outer pure-white glass specular rim around the window edge.
     s.strokeRoundRect({0.5f, 0.5f, float(width) - 0.5f, float(height) - 0.5f}, 8.0f, 1.0f,
-                      {255, 255, 255, 88}, {255, 255, 255, 20});
+                      {255, 255, 255, 112}, {255, 255, 255, 26});
 
     // 3. Header: Logo + Title + Frosted Pill Badge + Circular Glass Window Controls.
     s.dropShadow({25.0f, 21.0f, 61.0f, 57.0f}, 9.0f, 2.0f, 5.0f, 55);
@@ -572,55 +572,46 @@ void drawPanel(const Surface& s) {
                     anyActive ? RGBA{232, 232, 232, 228} : RGBA{255, 255, 255, 72});
     s.text(40.0f, 76.0f, note, hintFont, {236, 236, 236, anyActive ? 230 : 190});
 
-    // 4. Full-width Luminous Frosted Glass Hero Button ("一键净屏" / "退出净屏").
+    // 4. Full-width Obsidian Deep-Black Glass Hero Button ("一键净屏" / "退出净屏").
     {
         float ht = anim.hoverT[Clean], pt = anim.pressT[Clean], ct = anim.cleanT;
         FRect btn = toFRect(areas[Clean]).scaledAroundCenter(1.0f - pt * 0.025f);
-        s.dropShadow(btn, 16.0f, 4.0f, 10.0f, lerpi(48, 22, pt));
+        s.dropShadow(btn, 16.0f, 4.0f, 10.0f, lerpi(56, 26, pt));
 
-        // Normal: luminous frosted pearl-white glass. Clean mode: translucent black glass with bright white rim.
-        RGBA topCol = lerpColor({255, 255, 255, lerpi(218, 242, ht)}, {255, 255, 255, lerpi(34, 52, ht)}, ct);
-        RGBA botCol = lerpColor({232, 232, 232, lerpi(192, 220, ht)}, {255, 255, 255, lerpi(14, 26, ht)}, ct);
-        if (pt > 0.01f) {
-            topCol.a = clamp255(topCol.a - int(pt * 22.0f));
-            botCol.a = clamp255(botCol.a - int(pt * 14.0f));
-        }
-        s.fillRoundRect(btn, 16.0f, topCol, botCol);
-        RGBA rimTop = lerpColor({255, 255, 255, 255}, {255, 255, 255, lerpi(130, 195, ht)}, ct);
-        RGBA rimBot = lerpColor({255, 255, 255, 110}, {255, 255, 255, 42}, ct);
+        // Unified obsidian deep-black glass hero bar (luminous frosted glass rim, intensifies when active).
+        int topA = lerpi(lerpi(26, 48, ht), lerpi(54, 76, ht), ct) + int(pt * 18.0f);
+        int botA = lerpi(lerpi(12, 26, ht), lerpi(24, 38, ht), ct) + int(pt * 10.0f);
+        s.fillRoundRect(btn, 16.0f, {255, 255, 255, clamp255(topA)}, {255, 255, 255, clamp255(botA)});
+        RGBA rimTop = lerpColor({255, 255, 255, lerpi(96, 165, ht)}, {255, 255, 255, lerpi(185, 240, ht)}, ct);
+        RGBA rimBot = lerpColor({255, 255, 255, 26}, {255, 255, 255, 62}, ct);
         s.strokeRoundRect(btn, 16.0f, 1.0f, rimTop, rimBot);
 
         // Soft hover radial highlight & click ripple clipped to button.
         if (ht > 0.01f) {
-            s.radialGlow((btn.l + btn.r) * 0.5f, btn.t + 6.0f, 160.0f,
-                         {255, 255, 255, int(ht * (ct > 0.5f ? 32.0f : 42.0f))}, &btn, 16.0f);
+            s.radialGlow((btn.l + btn.r) * 0.5f, btn.t + 4.0f, 160.0f,
+                         {255, 255, 255, int(ht * 34.0f)}, &btn, 16.0f);
         }
         if (anim.ripple.active && anim.ripple.id == Clean) {
             float rt = anim.ripple.t;
-            RGBA rc = ct > 0.5f ? RGBA{255, 255, 255, int((1.0f - rt) * 85.0f)}
-                                : RGBA{16, 16, 16, int((1.0f - rt) * 52.0f)};
-            s.radialGlow(anim.ripple.x, anim.ripple.y, lerpf(16.0f, 240.0f, rt), rc, &btn, 16.0f);
+            s.radialGlow(anim.ripple.x, anim.ripple.y, lerpf(16.0f, 240.0f, rt),
+                         {255, 255, 255, int((1.0f - rt) * 85.0f)}, &btn, 16.0f);
         }
 
         float cy = (btn.t + btn.b) * 0.5f;
-        RGBA mainTxt = lerpColor({14, 14, 14, 248}, {255, 255, 255, 250}, ct);
-        s.text(btn.l + 22.0f, cy, clean ? L"退出净屏" : L"一键净屏", bold, mainTxt);
+        s.text(btn.l + 22.0f, cy, clean ? L"退出净屏" : L"一键净屏", bold, {255, 255, 255, 250});
 
         // Shortcut capsule inside hero button.
         FRect keyPill{btn.r - 144.0f, cy - 13.0f, btn.r - 14.0f, cy + 13.0f};
-        RGBA kpBg = lerpColor({16, 16, 16, 24}, {255, 255, 255, 22}, ct);
-        RGBA kpRim = lerpColor({16, 16, 16, 30}, {255, 255, 255, 52}, ct);
-        s.fillRoundRect(keyPill, 9.0f, kpBg, kpBg);
-        s.strokeRoundRect(keyPill, 9.0f, 1.0f, kpRim, kpRim);
-        RGBA keyTxt = lerpColor({28, 28, 28, 200}, {242, 242, 242, 215}, ct);
+        s.fillRoundRect(keyPill, 9.0f, {255, 255, 255, 16}, {255, 255, 255, 8});
+        s.strokeRoundRect(keyPill, 9.0f, 1.0f, {255, 255, 255, 52}, {255, 255, 255, 18});
         s.text((keyPill.l + keyPill.r) * 0.5f, cy,
-               keys[Clean] ? L"Ctrl + Alt + F10" : L"快捷键冲突", hintFont, keyTxt, DT_CENTER);
+               keys[Clean] ? L"Ctrl + Alt + F10" : L"快捷键冲突", hintFont, {236, 236, 236, 212}, DT_CENTER);
     }
 
-    // 5. Layered Frosted Glass Control Card.
+    // 5. Layered Obsidian Glass Control Card.
     FRect card{22.0f, 172.0f, 458.0f, 376.0f};
-    s.fillRoundRect(card, 20.0f, {255, 255, 255, 15}, {255, 255, 255, 6});
-    s.strokeRoundRect(card, 20.0f, 1.0f, {255, 255, 255, 82}, {255, 255, 255, 18});
+    s.fillRoundRect(card, 20.0f, {255, 255, 255, 12}, {255, 255, 255, 5});
+    s.strokeRoundRect(card, 20.0f, 1.0f, {255, 255, 255, 84}, {255, 255, 255, 18});
 
     int rowIdx = 0;
     for (int id : {Bar, Icons, Top}) {

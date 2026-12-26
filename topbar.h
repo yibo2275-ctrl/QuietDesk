@@ -1352,22 +1352,22 @@ void draw(const Surface& s) {
     s.dropShadow(island, rad, lerpf(5.0f, 10.0f, e), lerpf(10.0f, 16.0f, e), lerpi(96, 136, e));
 
     // 2. Deep glossy obsidian-black glass body (rich pitch black with subtle glass translucency).
-    RGBA bodyTop = contrast ? RGBA{8, 8, 8, 255} : RGBA{6, 6, 6, 208};
-    RGBA bodyBot = contrast ? RGBA{4, 4, 4, 255} : RGBA{0, 0, 0, 232};
+    RGBA bodyTop = contrast ? RGBA{8, 8, 8, 255} : RGBA{4, 4, 4, 214};
+    RGBA bodyBot = contrast ? RGBA{4, 4, 4, 255} : RGBA{0, 0, 0, 236};
     s.fillRoundRect(island, rad, bodyTop, bodyBot);
 
     // Crisp pure-white upper glass reflection sheen clipped inside the island.
     if (!contrast) {
         s.radialGlow((island.l + island.r) * 0.5f, island.t - 8.0f, island.w() * 0.55f,
-                     {255, 255, 255, lerpi(36, 28, e)}, &island, rad);
+                     {255, 255, 255, lerpi(34, 26, e)}, &island, rad);
         s.radialGlow(island.r - 24.0f, island.t + 10.0f, 90.0f,
-                     {255, 255, 255, 20}, &island, rad);
+                     {255, 255, 255, 18}, &island, rad);
     }
 
     // Razor-sharp pure-white directional specular glass rim.
     s.strokeRoundRect(island, rad, 1.0f,
-                      {255, 255, 255, contrast ? 220 : 122},
-                      {255, 255, 255, contrast ? 160 : 28});
+                      {255, 255, 255, contrast ? 220 : 128},
+                      {255, 255, 255, contrast ? 160 : 30});
 
     SYSTEMTIME now;
     GetLocalTime(&now);
